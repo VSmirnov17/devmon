@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::os::unix::net::UnixListener;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,7 @@ use slint::{
 
 use crate::autostart;
 use crate::scan::{self, Snapshot, age, size};
+use crate::single;
 use crate::stop::{self, How, Target};
 
 slint::include_modules!();
@@ -55,10 +57,16 @@ struct View {
 
 /// Без `show` появляется только иконка: так программа стартует при входе в систему.
 pub fn run(show: bool) -> Result<(), String> {
-    start(show).map_err(|e| e.to_string())
+    let path = single::socket()?;
+    let claimed = single::claim(&path, show).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(listener) = claimed else {
+        println!("devmon уже работает, его иконка в строке меню");
+        return Ok(());
+    };
+    start(show, listener).map_err(|e| e.to_string())
 }
 
-fn start(show: bool) -> Result<(), slint::PlatformError> {
+fn start(show: bool, listener: UnixListener) -> Result<(), slint::PlatformError> {
     // Accessory: программа живёт в строке меню и не занимает место в Dock.
     let mut builder = EventLoop::with_user_event();
     builder.with_activation_policy(ActivationPolicy::Accessory);
@@ -107,6 +115,16 @@ fn start(show: bool) -> Result<(), slint::PlatformError> {
     let handler = reopen.clone();
     slint::Timer::single_shot(Duration::ZERO, move || handler.listen());
 
+    let (v, send) = (view.clone(), tx.clone());
+    std::thread::spawn(move || {
+        single::serve(&listener, || {
+            let (view, tx) = (v.clone(), send.clone());
+            // Ошибка возможна, только если цикл событий уже завершён.
+            let _ = v
+                .window
+                .upgrade_in_event_loop(move |w| present(&w, &view, &tx));
+        });
+    });
     std::thread::spawn(move || worker(&rx, &view));
     if show {
         window.show()?;

@@ -2,6 +2,7 @@
 
 mod autostart;
 mod scan;
+mod single;
 mod stop;
 mod ui;
 
