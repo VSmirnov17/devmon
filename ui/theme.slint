@@ -1,0 +1,129 @@
+import { Palette } from "std-widgets.slint";
+
+// Чем занята память. Цвет в интерфейсе всегда означает только это.
+export enum Kind { forgotten, project, agent }
+
+export global Theme {
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> window: dark ? #1e2327 : #f3f5f7;
+    out property <color> raised: dark ? #2a3036 : #ffffff;
+    out property <color> hover: dark ? #2a3036 : #e6eaee;
+    out property <color> line: dark ? #3b434a : #d5dbe0;
+    out property <color> text: dark ? #e8ecef : #1b2329;
+    out property <color> muted: dark ? #a3aeb7 : #56626c;
+    out property <color> alert: dark ? #f5a06b : #a8450e;
+    out property <color> focus: dark ? #7cc4d2 : #1f6f7e;
+    // Текст поверх цветных заливок.
+    out property <color> on-fill: dark ? #14181b : #ffffff;
+
+    public pure function fill(kind: Kind) -> color {
+        if (kind == Kind.forgotten) { return dark ? #f08a4b : #bd5316; }
+        if (kind == Kind.agent) { return dark ? #a893e6 : #7159b0; }
+        return dark ? #58aebd : #2a7785;
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <bool> enabled: true;
+    in property <bool> danger;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+
+    forward-focus: fs;
+    height: 28px;
+    min-width: txt.preferred-width + 24px;
+    border-radius: 7px;
+    border-width: fs.has-focus ? 2px : danger ? 0px : 1px;
+    border-color: fs.has-focus ? Theme.focus : Theme.line;
+    background: danger ? (touch.has-hover ? Theme.fill(Kind.forgotten).darker(12%) : Theme.fill(Kind.forgotten))
+        : touch.has-hover ? Theme.hover : Theme.raised;
+    opacity: root.enabled ? 1 : 0.5;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    txt := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 500;
+        color: root.danger ? Theme.on-fill : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export struct Piece {
+    kind: Kind,
+    label: string,
+    // Доли ширины полосы, от 0 до 1.
+    start: float,
+    share: float,
+}
+
+// Вся занятая память одной лентой.
+export component Strip inherits Rectangle {
+    in property <[Piece]> pieces;
+    in property <bool> labels;
+    background: Theme.line;
+    border-radius: 6px;
+    clip: true;
+    accessible-role: none;
+    for piece in root.pieces: Rectangle {
+        x: piece.start * root.width;
+        // Зазор между кусками, но не после последнего.
+        width: max(1px, piece.share * root.width - (piece.start + piece.share > 0.999 ? 0px : 2px));
+        height: root.height;
+        background: Theme.fill(piece.kind);
+        if root.labels && self.width > 64px: Text {
+            x: 8px;
+            width: parent.width - 16px;
+            height: 100%;
+            text: piece.label;
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.on-fill;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+export component LegendItem inherits HorizontalLayout {
+    in property <Kind> kind;
+    in property <string> mem;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: 10px; height: 10px; border-radius: 3px; background: Theme.fill(root.kind); }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.kind == Kind.forgotten ? "Забытые" : root.kind == Kind.agent ? "ИИ-сессии" : "Проекты";
+        font-size: 12px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 0;
+        text: root.mem;
+        font-size: 12px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+}

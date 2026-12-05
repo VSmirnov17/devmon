@@ -1,140 +1,417 @@
-import { Button, ListView, Palette } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Btn, Kind, LegendItem, Piece, Strip, Theme } from "theme.slint";
+export { Kind, Piece }
 
-export struct Line {
-    header: bool,
-    mem: string,
+export struct Proc {
     text: string,
     note: string,
-    orphan: bool,
-    // Путь проекта и число процессов, которые можно остановить; только у заголовков.
-    project: string,
+    mem: string,
+    forgotten: bool,
+}
+
+export struct Group {
+    // Полное имя группы, по нему выбирается проект.
+    id: string,
+    name: string,
+    path: string,
+    note: string,
+    mem: string,
+    kind: Kind,
+    forgotten: bool,
     stoppable: int,
+    open: bool,
+    procs: [Proc],
+}
+
+export struct Summary {
+    total: string,
+    forgotten: string,
+    projects: string,
+    agents: string,
+    has-forgotten: bool,
+    pieces: [Piece],
+}
+
+component ProcRow inherits HorizontalLayout {
+    in property <Proc> proc;
+    height: 26px;
+    spacing: 12px;
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: proc.text;
+        font-size: 13px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        text: proc.note;
+        font-size: 12px;
+        color: proc.forgotten ? Theme.alert : Theme.muted;
+        vertical-alignment: center;
+    }
+    Text {
+        width: 64px;
+        text: proc.mem;
+        font-size: 13px;
+        color: Theme.muted;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component GroupRow inherits VerticalLayout {
+    in property <Group> group;
+    in property <bool> enabled;
+    callback toggle();
+    callback stop();
+
+    head := Rectangle {
+        height: 54px;
+        border-radius: 8px;
+        background: touch.has-hover ? Theme.hover : transparent;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.focus;
+
+        accessible-role: button;
+        accessible-label: group.name + ", " + group.mem + ", " + group.note;
+        accessible-expandable: true;
+        accessible-expanded: group.open;
+        accessible-action-default => { root.toggle(); }
+
+        fs := FocusScope {
+            enabled: root.enabled;
+            key-pressed(event) => {
+                if (event.text == " " || event.text == Key.Return) { root.toggle(); return accept; }
+                reject
+            }
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.toggle(); }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Path {
+                    width: 10px;
+                    height: 10px;
+                    viewbox-width: 10;
+                    viewbox-height: 10;
+                    commands: group.open ? "M 1 3 L 5 7 L 9 3" : "M 3 1 L 7 5 L 3 9";
+                    stroke: Theme.muted;
+                    stroke-width: 1.5px;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 10px; height: 10px; border-radius: 3px; background: Theme.fill(group.kind); }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: group.name; font-size: 14px; font-weight: 600; color: Theme.text; overflow: elide; }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: group.path;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    text: group.note;
+                    font-size: 12px;
+                    color: group.forgotten ? Theme.alert : Theme.muted;
+                    overflow: elide;
+                }
+            }
+            if group.stoppable > 0: VerticalLayout {
+                alignment: center;
+                Btn {
+                    text: "Остановить";
+                    label: "Остановить " + group.name + ", процессов: " + group.stoppable;
+                    enabled: root.enabled;
+                    clicked => { root.stop(); }
+                }
+            }
+            Text {
+                width: 64px;
+                text: group.mem;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if group.open: VerticalLayout {
+        padding-left: 50px;
+        padding-right: 12px;
+        padding-bottom: 10px;
+        for proc in group.procs: ProcRow { proc: proc; }
+    }
 }
 
 export component MainWindow inherits Window {
     title: "devmon";
-    preferred-width: 760px;
+    preferred-width: 720px;
     preferred-height: 640px;
-    min-width: 520px;
-    min-height: 320px;
-    background: Palette.background;
+    min-width: 560px;
+    min-height: 420px;
+    background: Theme.window;
 
-    in property <[Line]> lines;
-    in property <string> total: "Собираю данные…";
+    in property <Summary> summary;
+    in property <[Group]> groups;
+    in property <bool> loaded;
     in property <string> status;
     in property <string> confirm-title;
-    in property <[string]> confirm-lines;
+    in property <string> confirm-text;
+    in property <[Proc]> confirm-procs;
     in-out property <bool> confirming;
     in-out property <bool> busy;
 
-    callback refresh();
-    callback ask(project: string);
+    callback ask(id: string);
     callback stop();
 
     VerticalLayout {
-        HorizontalLayout {
-            padding: 12px;
+        // Сверху место под системные кнопки окна.
+        padding-top: 40px;
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-bottom: 14px;
             spacing: 12px;
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text { text: root.total; font-size: 16px; font-weight: 600; overflow: elide; }
-                if root.status != "": Text { text: root.status; wrap: word-wrap; }
+            Text {
+                text: root.loaded ? "Проекты и ИИ-сессии занимают " + root.summary.total : "Считаю память…";
+                font-size: 20px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
             }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Обновить";
-                    enabled: !root.busy && !root.confirming;
-                    clicked => { root.refresh(); }
-                }
-            }
-        }
-        Rectangle { height: 1px; background: Palette.border; }
-
-        if !root.confirming: ListView {
-            vertical-stretch: 1;
-            for line in root.lines: HorizontalLayout {
-                height: line.header ? 44px : 24px;
-                padding-left: 12px;
-                padding-right: 20px;
-                spacing: 12px;
-                Text {
-                    width: 72px;
-                    text: line.mem;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    font-weight: line.header ? 700 : 400;
+            Strip { height: 32px; labels: true; pieces: root.summary.pieces; }
+            HorizontalLayout {
+                height: 18px;
+                spacing: 18px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 18px;
+                    LegendItem { kind: Kind.forgotten; mem: root.summary.forgotten; }
+                    LegendItem { kind: Kind.project; mem: root.summary.projects; }
+                    LegendItem { kind: Kind.agent; mem: root.summary.agents; }
                 }
                 Text {
                     horizontal-stretch: 1;
                     min-width: 0px;
-                    text: line.text;
+                    text: root.status;
+                    font-size: 12px;
+                    color: Theme.text;
+                    horizontal-alignment: right;
                     vertical-alignment: center;
                     overflow: elide;
-                    font-weight: line.header ? 700 : 400;
                 }
-                Text {
-                    text: line.note;
-                    vertical-alignment: center;
-                    color: line.orphan ? (Palette.color-scheme == ColorScheme.dark ? #ffab5e : #a84a00) : Palette.foreground;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        if root.loaded && root.groups.length == 0: Text {
+            vertical-stretch: 1;
+            text: "Сейчас ничего не запущено.\nЗапустите dev-сервер или ИИ-сессию, и они появятся здесь.";
+            font-size: 13px;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !root.loaded || root.groups.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 10px;
+                alignment: start;
+                for group in root.groups: GroupRow {
+                    group: group;
+                    enabled: !root.confirming && !root.busy;
+                    toggle => { group.open = !group.open; }
+                    stop => { root.ask(group.id); }
                 }
-                if line.stoppable > 0: VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Остановить: " + line.stoppable;
-                        accessible-label: "Остановить dev-серверы " + line.project;
-                        enabled: !root.busy;
-                        clicked => { root.ask(line.project); }
+            }
+        }
+    }
+
+    if root.confirming: Rectangle {
+        background: #00000066;
+        // Не пропускает нажатия к списку под листом.
+        TouchArea { }
+        FocusScope {
+            init => { cancel.focus(); }
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) { root.confirming = false; return accept; }
+                reject
+            }
+            Rectangle {
+                width: min(480px, root.width - 48px);
+                height: sheet.preferred-height;
+                background: Theme.window;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.line;
+                sheet := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text {
+                        text: root.confirm-title;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.confirm-text;
+                        font-size: 13px;
+                        color: Theme.muted;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        height: min(8, root.confirm-procs.length) * 26px;
+                        VerticalLayout {
+                            alignment: start;
+                            padding-right: 12px;
+                            for proc in root.confirm-procs: ProcRow { proc: proc; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        cancel := Btn { text: "Отмена"; clicked => { root.confirming = false; } }
+                        Btn { text: "Остановить"; danger: true; clicked => { root.stop(); } }
                     }
                 }
             }
         }
+    }
+}
 
-        if root.confirming: VerticalLayout {
-            vertical-stretch: 1;
-            padding: 12px;
-            spacing: 12px;
-            Text { text: root.confirm-title; font-size: 16px; font-weight: 600; wrap: word-wrap; }
-            ListView {
-                vertical-stretch: 1;
-                for item in root.confirm-lines: Text {
-                    height: 24px;
-                    text: item;
-                    vertical-alignment: center;
-                    overflow: elide;
+// Окошко под иконкой в строке меню.
+export component Popover inherits Window {
+    title: "devmon кратко";
+    width: 320px;
+    height: content.preferred-height;
+    background: Theme.window;
+    forward-focus: keys;
+
+    in property <Summary> summary;
+    in property <[Group]> groups;
+
+    // Пустой id открывает окно без выбора проекта.
+    callback open(id: string);
+    callback dismiss();
+    callback quit();
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            reject
+        }
+    }
+    content := VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            Text { text: "Занято " + root.summary.total; font-size: 16px; font-weight: 600; color: Theme.text; }
+            Strip { height: 14px; pieces: root.summary.pieces; }
+            VerticalLayout {
+                spacing: 4px;
+                LegendItem { kind: Kind.forgotten; mem: root.summary.forgotten; }
+                LegendItem { kind: Kind.project; mem: root.summary.projects; }
+                LegendItem { kind: Kind.agent; mem: root.summary.agents; }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            for group in root.groups: Rectangle {
+                height: 42px;
+                border-radius: 7px;
+                background: touch.has-hover ? Theme.hover : transparent;
+                border-width: fs.has-focus ? 2px : 0px;
+                border-color: Theme.focus;
+                accessible-role: button;
+                accessible-label: group.name + ", " + group.mem + ", " + group.note;
+                accessible-action-default => { root.open(group.id); }
+                fs := FocusScope {
+                    key-pressed(event) => {
+                        if (event.text == " " || event.text == Key.Return) { root.open(group.id); return accept; }
+                        reject
+                    }
+                }
+                touch := TouchArea { clicked => { root.open(group.id); } }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 10px; height: 10px; border-radius: 3px; background: Theme.fill(group.kind); }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 1px;
+                        Text { text: group.name; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
+                        Text {
+                            text: group.note;
+                            font-size: 11px;
+                            color: group.forgotten ? Theme.alert : Theme.muted;
+                            overflow: elide;
+                        }
+                    }
+                    Text {
+                        text: group.mem;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
                 }
             }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 8px;
-                Button { text: "Отмена"; clicked => { root.confirming = false; } }
-                Button { text: "Остановить"; clicked => { root.stop(); } }
-            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: space-between;
+            Btn { text: "Открыть окно"; clicked => { root.open(""); } }
+            Btn { text: "Выйти"; clicked => { root.quit(); } }
         }
     }
 }
 
 export component Tray inherits SystemTrayIcon {
     in property <string> mem;
-    // Самые тяжёлые группы, готовые строки меню.
-    in property <[string]> top;
+    in property <bool> has-forgotten;
+    callback toggle-popover();
+    clicked => { root.toggle-popover(); }
+    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
-    callback open();
-    callback quit();
-
-    icon: Palette.color-scheme == ColorScheme.dark ? @image-url("tray-dark.png") : @image-url("tray-light.png");
+    // Точка на иконке: есть забытые процессы.
+    icon: has-forgotten
+        ? (dark ? @image-url("tray-dark-forgotten.png") : @image-url("tray-light-forgotten.png"))
+        : (dark ? @image-url("tray-dark.png") : @image-url("tray-light.png"));
     title: root.mem;
-    tooltip: "devmon: память проектов и ИИ-сессий";
-
-    Menu {
-        for item in root.top: MenuItem {
-            title: item;
-            activated => { root.open(); }
-        }
-        MenuSeparator { }
-        MenuItem { title: "Открыть окно"; activated => { root.open(); } }
-        MenuItem { title: "Выйти"; activated => { root.quit(); } }
-    }
+    tooltip: has-forgotten ? "devmon: есть забытые процессы" : "devmon: память проектов и ИИ-сессий";
 }

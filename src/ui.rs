@@ -1,25 +1,39 @@
-//! Окно и иконка в строке меню на Slint. Система опрашивается в фоновом потоке, окно только показывает.
+//! Окно, иконка в строке меню и окошко под ней. Система опрашивается в фоновом потоке.
 
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
 
-use slint::winit_030::WinitWindowAccessor;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSEvent, NSScreen};
+use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::event_loop::EventLoop;
-use slint::winit_030::winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::winit_030::winit::platform::macos::{
+    ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
+};
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{
+    CloseRequestResponse, ComponentHandle, LogicalPosition, Model, ModelRc, SharedString, VecModel,
+    Weak,
+};
 
-use crate::scan::{Group, Snapshot, age, size};
+use crate::scan::{self, Snapshot, age, size};
 use crate::stop::{self, Target};
 
 slint::include_modules!();
 
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
-/// Пока окно закрыто, нужна только сумма в строке меню.
+/// Пока окна закрыты, нужна только сумма в строке меню.
 const REFRESH_HIDDEN: Duration = Duration::from_secs(60);
-const TRAY_GROUPS: usize = 5;
+const POPOVER_GROUPS: usize = 5;
+const POPOVER_WIDTH: f64 = 320.0;
+/// Нажатие на иконку сначала забирает фокус у окошка, и оно прячется. Без этой паузы то же
+/// нажатие открыло бы его снова.
+const REOPEN_PAUSE: Duration = Duration::from_millis(300);
 
 enum Command {
     Refresh,
@@ -27,86 +41,200 @@ enum Command {
     Stop,
 }
 
+#[derive(Clone)]
+struct View {
+    window: Weak<MainWindow>,
+    popover: Weak<Popover>,
+    tray: Weak<Tray>,
+    /// Видно ли хоть одно окно: от этого зависит частота опроса.
+    visible: Arc<AtomicBool>,
+}
+
 pub fn run() -> Result<(), String> {
+    start().map_err(|e| e.to_string())
+}
+
+fn start() -> Result<(), slint::PlatformError> {
     // Accessory: программа живёт в строке меню и не занимает место в Dock.
     let mut builder = EventLoop::with_user_event();
     builder.with_activation_policy(ActivationPolicy::Accessory);
+    // Обоим окнам оставляем системную рамку ради скруглений и тени, но прячем заголовок.
+    let buttons_hidden = Rc::new(Cell::new(false));
+    let hidden = buttons_hidden.clone();
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .with_winit_event_loop_builder(builder)
-        .select()
-        .map_err(|e| e.to_string())?;
+        .with_winit_window_attributes_hook(move |attributes| {
+            attributes
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true)
+                .with_titlebar_buttons_hidden(hidden.get())
+        })
+        .select()?;
 
-    let window = MainWindow::new().map_err(|e| e.to_string())?;
-    let tray = Tray::new().map_err(|e| e.to_string())?;
-    let visible = Arc::new(AtomicBool::new(true));
-    window.set_lines(ModelRc::from(Rc::new(VecModel::<Line>::default())));
+    // Атрибуты применяются при первом обращении к window().
+    let window = MainWindow::new()?;
+    window.window();
+    buttons_hidden.set(true);
+    let popover = Popover::new()?;
+    popover.window();
+    let tray = Tray::new()?;
 
+    window.set_groups(ModelRc::from(Rc::new(VecModel::<Group>::default())));
+    popover.set_groups(ModelRc::from(Rc::new(VecModel::<Group>::default())));
+
+    let view = View {
+        window: window.as_weak(),
+        popover: popover.as_weak(),
+        tray: tray.as_weak(),
+        visible: Arc::new(AtomicBool::new(true)),
+    };
     let (tx, rx) = channel();
-    let reopen = tx.clone();
-    // Ошибка send значит, что фоновый поток завершился вместе с окном.
-    let send = tx.clone();
-    window.on_refresh(move || drop(send.send(Command::Refresh)));
-    let send = tx.clone();
-    let weak = window.as_weak();
-    window.on_ask(move |project| {
+    connect_window(&window, &view, &tx);
+    connect_popover(&popover, &tray, &view, &tx);
+
+    std::thread::spawn(move || worker(&rx, &view));
+    window.show()?;
+    slint::run_event_loop()
+}
+
+// Ошибка send ниже значит, что фоновый поток завершился вместе с программой.
+
+fn connect_window(window: &MainWindow, view: &View, tx: &Sender<Command>) {
+    let (weak, send) = (window.as_weak(), tx.clone());
+    window.on_ask(move |id| {
         weak.unwrap().set_busy(true);
-        drop(send.send(Command::Ask(project.into())));
+        drop(send.send(Command::Ask(id.into())));
     });
-    let weak = window.as_weak();
+    let (weak, send) = (window.as_weak(), tx.clone());
     window.on_stop(move || {
         let w = weak.unwrap();
         w.set_confirming(false);
         w.set_busy(true);
         w.set_status("Останавливаю…".into());
-        drop(tx.send(Command::Stop));
+        drop(send.send(Command::Stop));
     });
-
-    let weak = window.as_weak();
-    let shown = visible.clone();
+    let view = view.clone();
     window.window().on_close_requested(move || {
-        shown.store(false, Ordering::Relaxed);
         // Иначе при следующем открытии встретит устаревший вопрос об остановке.
-        weak.unwrap().set_confirming(false);
+        view.window.unwrap().set_confirming(false);
+        view.visible.store(
+            view.popover.unwrap().window().is_visible(),
+            Ordering::Relaxed,
+        );
         CloseRequestResponse::HideWindow
     });
-    let weak = window.as_weak();
-    let shown = visible.clone();
-    tray.on_open(move || {
-        let w = weak.unwrap();
-        if let Err(e) = w.show() {
-            eprintln!("devmon: окно не открылось: {e}");
-            return;
+}
+
+fn connect_popover(popover: &Popover, tray: &Tray, view: &View, tx: &Sender<Command>) {
+    let hidden_at = Rc::new(Cell::new(None::<Instant>));
+    let hide = {
+        let (view, hidden_at) = (view.clone(), hidden_at.clone());
+        move || {
+            let p = view.popover.unwrap();
+            if !p.window().is_visible() {
+                return;
+            }
+            if let Err(e) = p.hide() {
+                eprintln!("devmon: окошко не закрылось: {e}");
+            }
+            hidden_at.set(Some(Instant::now()));
+            view.visible.store(
+                view.window.unwrap().window().is_visible(),
+                Ordering::Relaxed,
+            );
         }
-        shown.store(true, Ordering::Relaxed);
-        w.window().with_winit_window(|w| w.focus_window());
-        drop(reopen.send(Command::Refresh));
-    });
-    tray.on_quit(|| {
+    };
+
+    popover.on_dismiss(hide.clone());
+    popover.on_quit(|| {
         // Ошибка возможна, только если цикл событий уже завершён.
         let _ = slint::quit_event_loop();
     });
+    let on_blur = hide.clone();
+    popover.window().on_winit_window_event(move |_, event| {
+        if matches!(event, WindowEvent::Focused(false)) {
+            on_blur();
+        }
+        EventResult::Propagate
+    });
+    let (v, send) = (view.clone(), tx.clone());
+    popover.on_open(move |id| {
+        hide();
+        let w = v.window.unwrap();
+        let groups = w.get_groups();
+        if let Some(row) = groups.iter().position(|g| g.id == id) {
+            let mut group = groups.row_data(row).expect("строка только что найдена");
+            group.open = true;
+            groups.set_row_data(row, group);
+        }
+        present(&w, &v, &send);
+    });
 
-    let view = View {
-        window: window.as_weak(),
-        tray: tray.as_weak(),
+    let (v, send) = (view.clone(), tx.clone());
+    let hide = {
+        let p = popover.as_weak();
+        move || p.unwrap().invoke_dismiss()
     };
-    std::thread::spawn(move || worker(&rx, &view, &visible));
-    window.show().map_err(|e| e.to_string())?;
-    slint::run_event_loop().map_err(|e| e.to_string())
+    tray.on_toggle_popover(move || {
+        let p = v.popover.unwrap();
+        if p.window().is_visible() {
+            hide();
+            return;
+        }
+        if hidden_at.get().is_some_and(|t| t.elapsed() < REOPEN_PAUSE) {
+            return;
+        }
+        if let Some(position) = under_menu_bar() {
+            p.window().set_position(position);
+        }
+        present(&p, &v, &send);
+    });
 }
 
-struct View {
-    window: Weak<MainWindow>,
-    tray: Weak<Tray>,
+/// Показывает окно поверх других программ и сразу обновляет данные.
+fn present<T: ComponentHandle + 'static>(component: &T, view: &View, tx: &Sender<Command>) {
+    if let Err(e) = component.show() {
+        eprintln!("devmon: окно не открылось: {e}");
+        return;
+    }
+    view.visible.store(true, Ordering::Relaxed);
+    drop(tx.send(Command::Refresh));
+    // При первом показе системное окно создаётся на следующем шаге цикла событий.
+    let weak = component.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(20), move || {
+        if let Some(c) = weak.upgrade() {
+            c.window().with_winit_window(|w| w.focus_window());
+        }
+    });
 }
 
-fn worker(rx: &Receiver<Command>, view: &View, visible: &AtomicBool) {
-    let window = &view.window;
+/// Место под строкой меню у курсора: Slint не сообщает, где стоит иконка.
+fn under_menu_bar() -> Option<LogicalPosition> {
+    let mouse = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    // В AppKit ось Y идёт вверх от низа основного экрана, у окон вниз от его верха.
+    let primary_height = screens.firstObject()?.frame().size.height;
+    let screen = screens.iter().find(|s| {
+        let f = s.frame();
+        (f.origin.x..=f.origin.x + f.size.width).contains(&mouse.x)
+            && (f.origin.y..=f.origin.y + f.size.height).contains(&mouse.y)
+    })?;
+    let area = screen.visibleFrame();
+    let right = area.origin.x + area.size.width - POPOVER_WIDTH - 8.0;
+    let x = (mouse.x - POPOVER_WIDTH / 2.0)
+        .min(right)
+        .max(area.origin.x + 8.0);
+    let y = primary_height - (area.origin.y + area.size.height) + 6.0;
+    Some(LogicalPosition::new(x as f32, y as f32))
+}
+
+fn worker(rx: &Receiver<Command>, view: &View) {
     let mut pending: Vec<Target> = Vec::new();
     refresh(view);
     loop {
-        let wait = if visible.load(Ordering::Relaxed) {
+        let wait = if view.visible.load(Ordering::Relaxed) {
             REFRESH_EVERY
         } else {
             REFRESH_HIDDEN
@@ -119,9 +247,9 @@ fn worker(rx: &Receiver<Command>, view: &View, visible: &AtomicBool) {
             Ok(Command::Ask(project)) => match Snapshot::take() {
                 Ok(snap) => {
                     pending = stop::targets(&snap, &project, std::os::unix::process::parent_id());
-                    ask(window, &project, &pending)
+                    ask(&view.window, &project, &pending)
                 }
-                Err(e) => finish(window, e),
+                Err(e) => finish(&view.window, e),
             },
             Ok(Command::Stop) => {
                 let count = pending.len();
@@ -138,7 +266,7 @@ fn worker(rx: &Receiver<Command>, view: &View, visible: &AtomicBool) {
                     Err(e) => e,
                 };
                 refresh(view);
-                finish(window, text)
+                finish(&view.window, text)
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -160,111 +288,238 @@ fn ask(
     project: &str,
     targets: &[Target],
 ) -> Result<(), slint::EventLoopError> {
+    let name = split_name(project).0;
     if targets.is_empty() {
-        return finish(window, format!("{project}: останавливать уже нечего"));
+        return finish(window, format!("{name}: останавливать уже нечего"));
     }
     let mem: u64 = targets.iter().filter_map(|t| t.proc.mem).sum();
-    let title = format!(
-        "Остановить в {project}? Процессов: {}, {}",
+    let title = format!("Остановить {name}?");
+    let text = format!(
+        "Процессов: {}, освободится {}. ИИ-сессии, терминалы и редакторы продолжат работать.",
         targets.len(),
         size(mem)
     );
-    let lines: Vec<SharedString> = targets
+    let procs: Vec<Proc> = targets
         .iter()
-        .map(|t| {
-            let mem = size(t.proc.mem.unwrap_or(0));
-            format!(
-                "{mem}, {}, {}, PID {}",
-                t.proc.label,
-                age(t.proc.age_secs),
-                t.pid
-            )
-            .into()
+        .map(|t| Proc {
+            text: t.proc.label.as_str().into(),
+            note: format!("{}, PID {}", age(t.proc.age_secs), t.pid).into(),
+            mem: size(t.proc.mem.unwrap_or(0)).into(),
+            forgotten: false,
         })
         .collect();
     window.upgrade_in_event_loop(move |w| {
         w.set_busy(false);
         w.set_status("".into());
         w.set_confirm_title(title.into());
-        w.set_confirm_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
-        w.set_confirming(true);
+        w.set_confirm_text(text.into());
+        w.set_confirm_procs(model(procs));
+        // Пока шёл опрос, окно могли закрыть.
+        w.set_confirming(w.window().is_visible());
     })
 }
 
 fn refresh(view: &View) {
-    let result = Snapshot::take().map(|snap| {
+    let data = Snapshot::take().map(|snap| {
         let groups = snap.summary();
-        let mem = size(groups.iter().map(|g| g.mem).sum());
-        let top: Vec<SharedString> = groups
-            .iter()
-            .take(TRAY_GROUPS)
-            .map(|g| format!("{}  {}", size(g.mem), g.name).into())
-            .collect();
-        (mem, top, lines(&snap, groups))
+        let rows: Vec<GroupData> = groups.iter().map(|g| group_data(&snap, g)).collect();
+        (summary(&groups), rows)
     });
-    let tray = view.tray.clone();
+    let (popover, tray) = (view.popover.clone(), view.tray.clone());
     // Ошибка значит, что программа завершается.
-    let _ = view.window.upgrade_in_event_loop(move |w| match result {
-        Ok((mem, top, lines)) => {
-            w.set_total(format!("{mem}, {}", lines.0).into());
-            // Меняем содержимое той же модели, чтобы список не прыгал в начало.
-            if let Some(model) = w.get_lines().as_any().downcast_ref::<VecModel<Line>>() {
-                model.set_vec(lines.1);
-            }
-            if let Some(tray) = tray.upgrade() {
-                tray.set_mem(mem.into());
-                tray.set_top(ModelRc::from(Rc::new(VecModel::from(top))));
-            }
+    let _ = view.window.upgrade_in_event_loop(move |w| {
+        let (sum, rows) = match data {
+            Ok(data) => data,
+            Err(e) => return w.set_status(e.into()),
+        };
+        let open: HashSet<SharedString> = w
+            .get_groups()
+            .iter()
+            .filter(|g| g.open)
+            .map(|g| g.id)
+            .collect();
+        let groups: Vec<Group> = rows.into_iter().map(|g| g.into_group(&open)).collect();
+        let shared = Summary {
+            total: sum.total.as_str().into(),
+            forgotten: size(sum.by_kind[0]).into(),
+            projects: size(sum.by_kind[1]).into(),
+            agents: size(sum.by_kind[2]).into(),
+            has_forgotten: sum.by_kind[0] > 0,
+            pieces: model(sum.pieces),
+        };
+        if let Some(t) = tray.upgrade() {
+            t.set_mem(sum.total.into());
+            t.set_has_forgotten(shared.has_forgotten);
         }
-        Err(e) => w.set_status(e.into()),
+        if let Some(p) = popover.upgrade() {
+            p.set_summary(shared.clone());
+            update(
+                &p.get_groups(),
+                groups.iter().take(POPOVER_GROUPS).cloned().collect(),
+            );
+        }
+        w.set_summary(shared);
+        update(&w.get_groups(), groups);
+        w.set_loaded(true);
     });
 }
 
-/// Подпись к сумме памяти и строки списка.
-fn lines(snap: &Snapshot, groups: Vec<Group>) -> (String, Vec<Line>) {
-    let orphans = snap
-        .groups
-        .keys()
-        .filter(|pid| snap.is_orphan(**pid))
-        .count();
-    let total = format!("процессов: {}, без родителя: {orphans}", snap.groups.len());
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(items)))
+}
 
-    let own_parent = std::os::unix::process::parent_id();
-    let mut out = Vec::new();
-    for g in groups {
-        // Как и в `devmon stop`, останавливать можно только проекты.
-        let stoppable = if g.name.starts_with("~/") {
-            stop::targets(snap, &g.name, own_parent).len()
+/// Меняет строки на месте, чтобы каждые 5 секунд не терялись прокрутка и фокус.
+fn update(current: &ModelRc<Group>, new: Vec<Group>) {
+    let Some(current) = current.as_any().downcast_ref::<VecModel<Group>>() else {
+        return;
+    };
+    while current.row_count() > new.len() {
+        current.remove(current.row_count() - 1);
+    }
+    for (i, group) in new.into_iter().enumerate() {
+        if i < current.row_count() {
+            current.set_row_data(i, group);
         } else {
-            0
-        };
-        out.push(Line {
-            header: true,
-            mem: size(g.mem).into(),
-            text: g.name.as_str().into(),
-            project: g.name.as_str().into(),
-            stoppable: stoppable as i32,
-            ..Default::default()
-        });
-        for (label, r) in g.rows {
-            let mut note = age(r.max_age);
-            if !r.ports.is_empty() {
-                let ports: Vec<_> = r.ports.iter().map(u16::to_string).collect();
-                note = format!("порт {}, {note}", ports.join(", "));
-            }
-            if r.orphans > 0 {
-                note = format!("без родителя: {}, {note}", r.orphans);
-            }
-            out.push(Line {
-                mem: size(r.mem).into(),
-                text: format!("{}× {label}", r.count).into(),
-                note: note.into(),
-                orphan: r.orphans > 0,
-                ..Default::default()
-            });
+            current.push(group);
         }
     }
-    (total, out)
+}
+
+struct SummaryData {
+    total: String,
+    by_kind: [u64; 3],
+    pieces: Vec<Piece>,
+}
+
+/// То же, что `Group`, но без модели Slint: её нельзя передавать между потоками.
+struct GroupData {
+    id: String,
+    note: String,
+    mem: u64,
+    kind: Kind,
+    forgotten: bool,
+    stoppable: usize,
+    procs: Vec<Proc>,
+}
+
+impl GroupData {
+    fn into_group(self, open: &HashSet<SharedString>) -> Group {
+        let (name, path) = split_name(&self.id);
+        let id = SharedString::from(self.id.as_str());
+        Group {
+            name: name.into(),
+            path: path.into(),
+            note: self.note.into(),
+            mem: size(self.mem).into(),
+            kind: self.kind,
+            forgotten: self.forgotten,
+            stoppable: self.stoppable as i32,
+            open: open.contains(&id),
+            procs: model(self.procs),
+            id,
+        }
+    }
+}
+
+const KINDS: [Kind; 3] = [Kind::Forgotten, Kind::Project, Kind::Agent];
+
+/// "~/a/b" делится на "b" и "~/a", "claude в ~/a" на "claude" и "~/a".
+fn split_name(id: &str) -> (&str, &str) {
+    if let Some(parts) = id.split_once(" в ") {
+        return parts;
+    }
+    match id.rsplit_once('/') {
+        Some((path, name)) => (name, path),
+        None => (id, ""),
+    }
+}
+
+/// Полоса памяти: сначала всё забытое, затем проекты, затем ИИ-сессии, внутри вида по убыванию.
+fn summary(groups: &[scan::Group]) -> SummaryData {
+    let total: u64 = groups.iter().map(|g| g.mem).sum();
+    let mut by_kind = [0; 3];
+    let mut pieces = Vec::new();
+    let mut start = 0.0;
+    for (i, kind) in KINDS.into_iter().enumerate() {
+        let mut parts: Vec<_> = groups.iter().filter(|g| g.by_kind[i] > 0).collect();
+        parts.sort_by_key(|g| std::cmp::Reverse(g.by_kind[i]));
+        for g in parts {
+            by_kind[i] += g.by_kind[i];
+            let share = g.by_kind[i] as f32 / total as f32;
+            pieces.push(Piece {
+                kind,
+                label: split_name(&g.name).0.into(),
+                start,
+                share,
+            });
+            start += share;
+        }
+    }
+    SummaryData {
+        total: size(total),
+        by_kind,
+        pieces,
+    }
+}
+
+fn group_data(snap: &Snapshot, g: &scan::Group) -> GroupData {
+    let ports: Vec<_> = g
+        .rows
+        .iter()
+        .flat_map(|(_, r)| &r.ports)
+        .map(u16::to_string)
+        .collect();
+    let mut note = Vec::new();
+    if g.forgotten > 0 {
+        note.push(format!(
+            "забытых: {}, до {}",
+            g.forgotten,
+            age(g.forgotten_age)
+        ));
+    }
+    if !ports.is_empty() {
+        note.push(format!("порт {}", ports.join(", ")));
+    }
+    if note.is_empty() {
+        note.push(format!("процессов: {}", g.count));
+    }
+    // Как и в `devmon stop`, останавливать можно только проекты.
+    let stoppable = if g.name.starts_with("~/") {
+        stop::targets(snap, &g.name, std::os::unix::process::parent_id()).len()
+    } else {
+        0
+    };
+    let largest = (0..3)
+        .max_by_key(|i| (g.by_kind[*i], std::cmp::Reverse(*i)))
+        .unwrap_or(1);
+    GroupData {
+        id: g.name.clone(),
+        note: note.join(", "),
+        mem: g.mem,
+        kind: KINDS[largest],
+        forgotten: g.forgotten > 0,
+        stoppable,
+        procs: g.rows.iter().map(|(label, r)| proc_row(label, r)).collect(),
+    }
+}
+
+fn proc_row(label: &str, r: &scan::Row) -> Proc {
+    let mut note = age(r.max_age);
+    if !r.ports.is_empty() {
+        let ports: Vec<_> = r.ports.iter().map(u16::to_string).collect();
+        note = format!("порт {}, {note}", ports.join(", "));
+    }
+    Proc {
+        text: if r.count > 1 {
+            format!("{label} ×{}", r.count)
+        } else {
+            label.to_string()
+        }
+        .into(),
+        note: note.into(),
+        mem: size(r.mem).into(),
+        forgotten: r.orphans > 0,
+    }
 }
 
 #[cfg(test)]
@@ -275,29 +530,32 @@ mod tests {
     use crate::scan::tests::{Home, proc};
 
     #[test]
-    fn stop_button_only_where_something_can_be_stopped() {
+    fn windows_show_kinds_and_offer_stop_only_for_projects() {
         let home = Home::new("ui");
         let app = home.0.join("work/app");
         let procs = HashMap::from([
             (10, proc(1, "node pnpm dev", &app)),
+            (11, proc(10, "esbuild", &app)),
             (20, proc(5, "claude", &home.0.join("work"))),
         ]);
         let snap = Snapshot::new(procs, HashMap::new(), Some(HashSet::new()), home.0.clone());
-        let (_, lines) = lines(&snap, snap.summary());
-        let headers: Vec<_> = lines.iter().filter(|l| l.header).collect();
-        let stoppable = |name: &str| {
-            headers
-                .iter()
-                .find(|l| l.project == name)
-                .unwrap()
-                .stoppable
-        };
-        assert_eq!(stoppable("~/work/app"), 1);
-        assert_eq!(stoppable("claude в ~/work"), 0);
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.orphan && l.text == "1× node pnpm dev")
-        );
+        let groups = snap.summary();
+
+        let sum = summary(&groups);
+        assert_eq!(sum.by_kind.map(|m| m >> 20), [2, 0, 1]);
+        let labels: Vec<_> = sum.pieces.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, ["app", "claude"]);
+        let last = sum.pieces.last().unwrap();
+        assert!((last.start + last.share - 1.0).abs() < 0.001);
+
+        let rows: Vec<_> = groups.iter().map(|g| group_data(&snap, g)).collect();
+        assert_eq!((rows[0].kind, rows[0].stoppable), (Kind::Forgotten, 2));
+        assert_eq!(rows[0].note, "забытых: 2, до 1 мин");
+        assert_eq!((rows[1].kind, rows[1].stoppable), (Kind::Agent, 0));
+
+        assert_eq!(split_name("~/work/app"), ("app", "~/work"));
+        assert_eq!(split_name("claude в ~/work"), ("claude", "~/work"));
+        assert_eq!(split_name("Без проекта"), ("Без проекта", ""));
+        assert!(summary(&[]).pieces.is_empty());
     }
 }

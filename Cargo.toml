@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 libc = "0.2.191"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "objc2-core-foundation"] }
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "system-tray", "unstable-winit-030"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 

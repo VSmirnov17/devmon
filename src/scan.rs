@@ -61,6 +61,16 @@ impl Proc {
     }
 }
 
+/// Чем занята память. Порядок вариантов это порядок на полосе в окне.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Потерянные процессы и их потомки.
+    Forgotten,
+    Project,
+    /// ИИ-сессии и всё, что они запустили.
+    Agent,
+}
+
 #[derive(Default)]
 pub struct Row {
     pub count: usize,
@@ -74,6 +84,10 @@ pub struct Group {
     pub name: String,
     pub mem: u64,
     pub count: usize,
+    /// Память по видам, в порядке вариантов `Kind`.
+    pub by_kind: [u64; 3],
+    pub forgotten: usize,
+    pub forgotten_age: u64,
     /// Потерянные первыми, затем по памяти.
     pub rows: Vec<(String, Row)>,
 }
@@ -160,6 +174,20 @@ impl Snapshot {
         p.ppid == 1 && p.is_runtime() && self.services.as_ref().is_some_and(|s| !s.contains(&pid))
     }
 
+    /// Решает ближайший предок: ИИ-сессия внутри потерянного процесса не считается забытой.
+    pub fn kind(&self, pid: u32) -> Kind {
+        self.lineage(pid)
+            .into_iter()
+            .find_map(|p| {
+                if self.procs[&p].is_agent() {
+                    Some(Kind::Agent)
+                } else {
+                    self.is_orphan(p).then_some(Kind::Forgotten)
+                }
+            })
+            .unwrap_or(Kind::Project)
+    }
+
     /// Группы по убыванию памяти.
     pub fn summary(&self) -> Vec<Group> {
         let mut groups: HashMap<&str, HashMap<&str, Row>> = HashMap::new();
@@ -185,10 +213,28 @@ impl Snapshot {
                     name: name.to_string(),
                     mem: rows.iter().map(|(_, r)| r.mem).sum(),
                     count: rows.iter().map(|(_, r)| r.count).sum(),
+                    by_kind: [0; 3],
+                    forgotten: 0,
+                    forgotten_age: 0,
                     rows,
                 }
             })
             .collect();
+        for g in &mut groups {
+            for pid in self
+                .groups
+                .iter()
+                .filter(|(_, n)| **n == g.name)
+                .map(|(pid, _)| *pid)
+            {
+                let (p, kind) = (&self.procs[&pid], self.kind(pid));
+                g.by_kind[kind as usize] += p.mem.unwrap_or(0);
+                if kind == Kind::Forgotten {
+                    g.forgotten += 1;
+                    g.forgotten_age = g.forgotten_age.max(p.age_secs);
+                }
+            }
+        }
         groups.sort_by(|a, b| b.mem.cmp(&a.mem).then_with(|| a.name.cmp(&b.name)));
         groups
     }
@@ -467,6 +513,14 @@ pub mod tests {
         assert_eq!(snap.groups[&21], "claude в ~/work");
         assert!(!snap.groups.contains_key(&30));
         assert!(snap.is_orphan(10) && !snap.is_orphan(12));
-        assert_eq!(snap.summary()[0].count, 3);
+        // Потомок потерянного сервера тоже забыт, служба launchd нет.
+        assert_eq!(
+            (snap.kind(11), snap.kind(12)),
+            (Kind::Forgotten, Kind::Project)
+        );
+        assert_eq!(snap.kind(21), Kind::Agent);
+        let app = &snap.summary()[0];
+        assert_eq!((app.count, app.forgotten), (3, 2));
+        assert_eq!(app.by_kind.iter().sum::<u64>(), app.mem);
     }
 }

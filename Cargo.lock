@@ -949,6 +949,8 @@ name = "devmon"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "slint",
  "slint-build",
  "sysinfo",
