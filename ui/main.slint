@@ -178,6 +178,7 @@ export component MainWindow inherits Window {
     in property <string> status;
     in property <string> confirm-title;
     in property <string> confirm-text;
+    in property <string> confirm-action;
     in property <[Proc]> confirm-procs;
     in-out property <bool> confirming;
     in-out property <bool> busy;
@@ -293,7 +294,7 @@ export component MainWindow inherits Window {
                         alignment: end;
                         spacing: 8px;
                         cancel := Btn { text: "Отмена"; clicked => { root.confirming = false; } }
-                        Btn { text: "Остановить"; danger: true; clicked => { root.stop(); } }
+                        Btn { text: root.confirm-action; danger: true; clicked => { root.stop(); } }
                     }
                 }
             }

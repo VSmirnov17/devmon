@@ -22,7 +22,7 @@ use slint::{
 };
 
 use crate::scan::{self, Snapshot, age, size};
-use crate::stop::{self, Target};
+use crate::stop::{self, How, Target};
 
 slint::include_modules!();
 
@@ -231,7 +231,9 @@ fn under_menu_bar() -> Option<LogicalPosition> {
 }
 
 fn worker(rx: &Receiver<Command>, view: &View) {
+    // Кого остановит следующее подтверждение и как.
     let mut pending: Vec<Target> = Vec::new();
+    let mut how = How::Ask;
     refresh(view);
     loop {
         let wait = if view.visible.load(Ordering::Relaxed) {
@@ -246,6 +248,7 @@ fn worker(rx: &Receiver<Command>, view: &View) {
             }
             Ok(Command::Ask(project)) => match Snapshot::take() {
                 Ok(snap) => {
+                    how = How::Ask;
                     pending = stop::targets(&snap, &project, std::os::unix::process::parent_id());
                     ask(&view.window, &project, &pending)
                 }
@@ -253,20 +256,23 @@ fn worker(rx: &Receiver<Command>, view: &View) {
             },
             Ok(Command::Stop) => {
                 let count = pending.len();
-                let text = match stop::terminate(std::mem::take(&mut pending)) {
-                    Ok(left) if left.is_empty() => format!("Остановлено процессов: {count}"),
-                    Ok(left) => {
-                        let pids: Vec<_> = left.iter().map(|t| t.pid.to_string()).collect();
-                        format!(
-                            "Не завершились {} из {count}, PID: {}",
-                            left.len(),
-                            pids.join(", ")
-                        )
-                    }
-                    Err(e) => e,
-                };
+                let result = stop::terminate(std::mem::take(&mut pending), how);
                 refresh(view);
-                finish(&view.window, text)
+                match result {
+                    Ok(left) if left.is_empty() => {
+                        finish(&view.window, format!("Остановлено процессов: {count}"))
+                    }
+                    Ok(left) if how == How::Ask => {
+                        pending = left;
+                        how = How::Force;
+                        ask_force(&view.window, count, &pending)
+                    }
+                    Ok(left) => finish(
+                        &view.window,
+                        format!("Продолжают работать, PID: {}", stop::pids(&left)),
+                    ),
+                    Err(e) => finish(&view.window, e),
+                }
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -293,12 +299,45 @@ fn ask(
         return finish(window, format!("{name}: останавливать уже нечего"));
     }
     let mem: u64 = targets.iter().filter_map(|t| t.proc.mem).sum();
-    let title = format!("Остановить {name}?");
     let text = format!(
         "Процессов: {}, освободится {}. ИИ-сессии, терминалы и редакторы продолжат работать.",
         targets.len(),
         size(mem)
     );
+    show_sheet(
+        window,
+        format!("Остановить {name}?"),
+        text,
+        "Остановить",
+        targets,
+    )
+}
+
+fn ask_force(
+    window: &Weak<MainWindow>,
+    count: usize,
+    left: &[Target],
+) -> Result<(), slint::EventLoopError> {
+    let text = format!(
+        "Не реагируют на остановку: {} из {count}. Их можно завершить сразу, но несохранённые данные пропадут.",
+        left.len()
+    );
+    show_sheet(
+        window,
+        "Завершить принудительно?".into(),
+        text,
+        "Завершить",
+        left,
+    )
+}
+
+fn show_sheet(
+    window: &Weak<MainWindow>,
+    title: String,
+    text: String,
+    action: &'static str,
+    targets: &[Target],
+) -> Result<(), slint::EventLoopError> {
     let procs: Vec<Proc> = targets
         .iter()
         .map(|t| Proc {
@@ -313,6 +352,7 @@ fn ask(
         w.set_status("".into());
         w.set_confirm_title(title.into());
         w.set_confirm_text(text.into());
+        w.set_confirm_action(action.into());
         w.set_confirm_procs(model(procs));
         // Пока шёл опрос, окно могли закрыть.
         w.set_confirming(w.window().is_visible());

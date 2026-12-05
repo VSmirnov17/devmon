@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use scan::{Snapshot, age, size};
+use stop::How;
 
 const ROWS_PER_GROUP: usize = 6;
 const USAGE: &str = "\
@@ -73,27 +74,40 @@ fn stop_project(query: &str) -> Result<(), String> {
     if skipped > 0 {
         println!("Останутся ИИ-сессии, оболочки, редакторы и прочее: {skipped}");
     }
-    print!("Остановить? Введите «да»: ");
+    if !confirm("Остановить?")? {
+        println!("Отменено, ничего не остановлено");
+        return Ok(());
+    }
+
+    let mut left = stop::terminate(targets, How::Ask)?;
+    if !left.is_empty() {
+        println!("Не реагируют на остановку: {} из {count}", left.len());
+        if confirm("Завершить их принудительно? Несохранённые данные пропадут.")?
+        {
+            left = stop::terminate(left, How::Force)?;
+        }
+    }
+    if left.is_empty() {
+        println!("Готово, все процессы завершились");
+        return Ok(());
+    }
+    Err(format!(
+        "продолжают работать {} из {count}, PID: {}",
+        left.len(),
+        stop::pids(&left)
+    ))
+}
+
+fn confirm(question: &str) -> Result<bool, String> {
+    print!("{question} Введите «да»: ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut answer = String::new();
     std::io::stdin()
         .read_line(&mut answer)
         .map_err(|e| e.to_string())?;
-    if !matches!(answer.trim().to_lowercase().as_str(), "да" | "yes" | "y") {
-        println!("Отменено, ничего не остановлено");
-        return Ok(());
-    }
-
-    let left = stop::terminate(targets)?;
-    if left.is_empty() {
-        println!("Готово, все процессы завершились");
-        return Ok(());
-    }
-    let pids: Vec<_> = left.iter().map(|t| t.pid.to_string()).collect();
-    Err(format!(
-        "не завершились {} из {count}, PID: {}",
-        left.len(),
-        pids.join(", ")
+    Ok(matches!(
+        answer.trim().to_lowercase().as_str(),
+        "да" | "yes" | "y"
     ))
 }
 

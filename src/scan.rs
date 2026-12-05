@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 const AGENTS: &[&str] = &["claude", "codex", "opencode", "opencode-cli"];
 const RUNTIMES: &[&str] = &[
@@ -254,7 +254,8 @@ pub fn collect() -> Result<HashMap<u32, Proc>, String> {
     Ok(sys
         .processes()
         .iter()
-        .filter(|(pid, _)| pid.as_u32() != own_pid)
+        // Зомби уже завершился и памяти не держит, его лишь не дождался родитель.
+        .filter(|(pid, p)| pid.as_u32() != own_pid && p.status() != ProcessStatus::Zombie)
         .map(|(pid, p)| {
             let cmd: Vec<String> = p
                 .cmd()

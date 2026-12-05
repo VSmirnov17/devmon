@@ -6,6 +6,14 @@ use crate::scan::{Proc, Snapshot, collect};
 
 const WAIT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// SIGTERM: программа сама закрывает файлы и соединения, но может и не послушаться.
+    Ask,
+    /// SIGKILL: только после отказа на `Ask` и отдельного подтверждения.
+    Force,
+}
+
 pub struct Target {
     pub pid: u32,
     pub proc: Proc,
@@ -68,13 +76,17 @@ pub fn targets(snap: &Snapshot, project: &str, own_parent: u32) -> Vec<Target> {
         .collect()
 }
 
-/// Посылает SIGTERM и ждёт завершения. Возвращает тех, кто не завершился.
-pub fn terminate(targets: Vec<Target>) -> Result<Vec<Target>, String> {
+/// Посылает сигнал и ждёт завершения. Возвращает тех, кто не завершился.
+pub fn terminate(targets: Vec<Target>, how: How) -> Result<Vec<Target>, String> {
+    let signal = match how {
+        How::Ask => libc::SIGTERM,
+        How::Force => libc::SIGKILL,
+    };
     // Пока пользователь думал, PID мог достаться другому процессу, поэтому сверяемся заново.
     let mut left = still_running(targets)?;
     for t in &left {
         // SAFETY: kill не работает с памятью. Ошибку не проверяем: живых покажет ожидание ниже.
-        unsafe { libc::kill(t.pid as libc::pid_t, libc::SIGTERM) };
+        unsafe { libc::kill(t.pid as libc::pid_t, signal) };
     }
     let deadline = Instant::now() + WAIT;
     while !left.is_empty() && Instant::now() < deadline {
@@ -82,6 +94,11 @@ pub fn terminate(targets: Vec<Target>) -> Result<Vec<Target>, String> {
         left = still_running(left)?;
     }
     Ok(left)
+}
+
+pub fn pids(targets: &[Target]) -> String {
+    let list: Vec<_> = targets.iter().map(|t| t.pid.to_string()).collect();
+    list.join(", ")
 }
 
 fn still_running(mut targets: Vec<Target>) -> Result<Vec<Target>, String> {
@@ -146,6 +163,31 @@ mod tests {
     }
 
     #[test]
+    fn stubborn_process_needs_force() {
+        use std::io::BufRead;
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "trap '' TERM; echo ready; while :; do sleep 0.1; done",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid = child.id();
+        let proc = collect().unwrap().remove(&pid).unwrap();
+
+        let left = terminate(vec![Target { pid, proc }], How::Ask).unwrap();
+        assert_eq!(left.len(), 1);
+        // Родитель его ещё не дождался, так что заодно проверяется, что зомби не считается живым.
+        assert!(terminate(left, How::Force).unwrap().is_empty());
+        child.wait().unwrap();
+    }
+
+    #[test]
     fn does_not_signal_reused_pid() {
         let mut child = std::process::Command::new("sleep")
             .arg("30")
@@ -153,10 +195,13 @@ mod tests {
             .unwrap();
         let mut stale = collect().unwrap().remove(&child.id()).unwrap();
         stale.started -= 100;
-        let left = terminate(vec![Target {
-            pid: child.id(),
-            proc: stale,
-        }])
+        let left = terminate(
+            vec![Target {
+                pid: child.id(),
+                proc: stale,
+            }],
+            How::Force,
+        )
         .unwrap();
         assert!(left.is_empty());
         assert!(
