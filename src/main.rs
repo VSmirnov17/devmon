@@ -13,7 +13,7 @@ const ROWS_PER_GROUP: usize = 6;
 const USAGE: &str = "\
 devmon                 показать память по проектам и ИИ-сессиям
 devmon stop <проект>   остановить dev-серверы проекта (спросит подтверждение)
-devmon ui              открыть окно
+devmon ui              открыть окно и иконку в строке меню
 ";
 
 fn main() {

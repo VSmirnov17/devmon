@@ -115,3 +115,26 @@ export component MainWindow inherits Window {
         }
     }
 }
+
+export component Tray inherits SystemTrayIcon {
+    in property <string> mem;
+    // Самые тяжёлые группы, готовые строки меню.
+    in property <[string]> top;
+
+    callback open();
+    callback quit();
+
+    icon: Palette.color-scheme == ColorScheme.dark ? @image-url("tray-dark.png") : @image-url("tray-light.png");
+    title: root.mem;
+    tooltip: "devmon: память проектов и ИИ-сессий";
+
+    Menu {
+        for item in root.top: MenuItem {
+            title: item;
+            activated => { root.open(); }
+        }
+        MenuSeparator { }
+        MenuItem { title: "Открыть окно"; activated => { root.open(); } }
+        MenuItem { title: "Выйти"; activated => { root.quit(); } }
+    }
+}

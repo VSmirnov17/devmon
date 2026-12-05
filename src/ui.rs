@@ -1,17 +1,25 @@
-//! Окно на Slint. Система опрашивается в фоновом потоке, окно только показывает.
+//! Окно и иконка в строке меню на Slint. Система опрашивается в фоновом потоке, окно только показывает.
 
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::winit_030::WinitWindowAccessor;
+use slint::winit_030::winit::event_loop::EventLoop;
+use slint::winit_030::winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
-use crate::scan::{Snapshot, age, size};
+use crate::scan::{Group, Snapshot, age, size};
 use crate::stop::{self, Target};
 
 slint::include_modules!();
 
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
+/// Пока окно закрыто, нужна только сумма в строке меню.
+const REFRESH_HIDDEN: Duration = Duration::from_secs(60);
+const TRAY_GROUPS: usize = 5;
 
 enum Command {
     Refresh,
@@ -20,10 +28,22 @@ enum Command {
 }
 
 pub fn run() -> Result<(), String> {
+    // Accessory: программа живёт в строке меню и не занимает место в Dock.
+    let mut builder = EventLoop::with_user_event();
+    builder.with_activation_policy(ActivationPolicy::Accessory);
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .with_winit_event_loop_builder(builder)
+        .select()
+        .map_err(|e| e.to_string())?;
+
     let window = MainWindow::new().map_err(|e| e.to_string())?;
+    let tray = Tray::new().map_err(|e| e.to_string())?;
+    let visible = Arc::new(AtomicBool::new(true));
     window.set_lines(ModelRc::from(Rc::new(VecModel::<Line>::default())));
 
     let (tx, rx) = channel();
+    let reopen = tx.clone();
     // Ошибка send значит, что фоновый поток завершился вместе с окном.
     let send = tx.clone();
     window.on_refresh(move || drop(send.send(Command::Refresh)));
@@ -43,17 +63,57 @@ pub fn run() -> Result<(), String> {
     });
 
     let weak = window.as_weak();
-    std::thread::spawn(move || worker(&rx, &weak));
-    window.run().map_err(|e| e.to_string())
+    let shown = visible.clone();
+    window.window().on_close_requested(move || {
+        shown.store(false, Ordering::Relaxed);
+        // Иначе при следующем открытии встретит устаревший вопрос об остановке.
+        weak.unwrap().set_confirming(false);
+        CloseRequestResponse::HideWindow
+    });
+    let weak = window.as_weak();
+    let shown = visible.clone();
+    tray.on_open(move || {
+        let w = weak.unwrap();
+        if let Err(e) = w.show() {
+            eprintln!("devmon: окно не открылось: {e}");
+            return;
+        }
+        shown.store(true, Ordering::Relaxed);
+        w.window().with_winit_window(|w| w.focus_window());
+        drop(reopen.send(Command::Refresh));
+    });
+    tray.on_quit(|| {
+        // Ошибка возможна, только если цикл событий уже завершён.
+        let _ = slint::quit_event_loop();
+    });
+
+    let view = View {
+        window: window.as_weak(),
+        tray: tray.as_weak(),
+    };
+    std::thread::spawn(move || worker(&rx, &view, &visible));
+    window.show().map_err(|e| e.to_string())?;
+    slint::run_event_loop().map_err(|e| e.to_string())
 }
 
-fn worker(rx: &Receiver<Command>, window: &Weak<MainWindow>) {
+struct View {
+    window: Weak<MainWindow>,
+    tray: Weak<Tray>,
+}
+
+fn worker(rx: &Receiver<Command>, view: &View, visible: &AtomicBool) {
+    let window = &view.window;
     let mut pending: Vec<Target> = Vec::new();
-    refresh(window);
+    refresh(view);
     loop {
-        let sent = match rx.recv_timeout(REFRESH_EVERY) {
+        let wait = if visible.load(Ordering::Relaxed) {
+            REFRESH_EVERY
+        } else {
+            REFRESH_HIDDEN
+        };
+        let sent = match rx.recv_timeout(wait) {
             Ok(Command::Refresh) | Err(RecvTimeoutError::Timeout) => {
-                refresh(window);
+                refresh(view);
                 Ok(())
             }
             Ok(Command::Ask(project)) => match Snapshot::take() {
@@ -77,7 +137,7 @@ fn worker(rx: &Receiver<Command>, window: &Weak<MainWindow>) {
                     }
                     Err(e) => e,
                 };
-                refresh(window);
+                refresh(view);
                 finish(window, text)
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -131,34 +191,43 @@ fn ask(
     })
 }
 
-fn refresh(window: &Weak<MainWindow>) {
-    let result = Snapshot::take().map(|snap| lines(&snap));
-    // Ошибка значит, что окно закрыто; поток завершится на следующей команде.
-    let _ = window.upgrade_in_event_loop(move |w| match result {
-        Ok((total, lines)) => {
-            w.set_total(total.into());
+fn refresh(view: &View) {
+    let result = Snapshot::take().map(|snap| {
+        let groups = snap.summary();
+        let mem = size(groups.iter().map(|g| g.mem).sum());
+        let top: Vec<SharedString> = groups
+            .iter()
+            .take(TRAY_GROUPS)
+            .map(|g| format!("{}  {}", size(g.mem), g.name).into())
+            .collect();
+        (mem, top, lines(&snap, groups))
+    });
+    let tray = view.tray.clone();
+    // Ошибка значит, что программа завершается.
+    let _ = view.window.upgrade_in_event_loop(move |w| match result {
+        Ok((mem, top, lines)) => {
+            w.set_total(format!("{mem}, {}", lines.0).into());
             // Меняем содержимое той же модели, чтобы список не прыгал в начало.
             if let Some(model) = w.get_lines().as_any().downcast_ref::<VecModel<Line>>() {
-                model.set_vec(lines);
+                model.set_vec(lines.1);
+            }
+            if let Some(tray) = tray.upgrade() {
+                tray.set_mem(mem.into());
+                tray.set_top(ModelRc::from(Rc::new(VecModel::from(top))));
             }
         }
         Err(e) => w.set_status(e.into()),
     });
 }
 
-fn lines(snap: &Snapshot) -> (String, Vec<Line>) {
-    let groups = snap.summary();
-    let mem: u64 = groups.iter().map(|g| g.mem).sum();
+/// Подпись к сумме памяти и строки списка.
+fn lines(snap: &Snapshot, groups: Vec<Group>) -> (String, Vec<Line>) {
     let orphans = snap
         .groups
         .keys()
         .filter(|pid| snap.is_orphan(**pid))
         .count();
-    let total = format!(
-        "{}, процессов: {}, без родителя: {orphans}",
-        size(mem),
-        snap.groups.len()
-    );
+    let total = format!("процессов: {}, без родителя: {orphans}", snap.groups.len());
 
     let own_parent = std::os::unix::process::parent_id();
     let mut out = Vec::new();
@@ -214,7 +283,7 @@ mod tests {
             (20, proc(5, "claude", &home.0.join("work"))),
         ]);
         let snap = Snapshot::new(procs, HashMap::new(), Some(HashSet::new()), home.0.clone());
-        let (_, lines) = lines(&snap);
+        let (_, lines) = lines(&snap, snap.summary());
         let headers: Vec<_> = lines.iter().filter(|l| l.header).collect();
         let stoppable = |name: &str| {
             headers
