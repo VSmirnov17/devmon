@@ -1,4 +1,4 @@
-import { Palette, ScrollView } from "std-widgets.slint";
+import { CheckBox, Palette, ScrollView } from "std-widgets.slint";
 import { Btn, Kind, LegendItem, Piece, Strip, Theme } from "theme.slint";
 export { Kind, Piece }
 
@@ -313,6 +313,12 @@ export component Popover inherits Window {
     in property <Summary> summary;
     in property <[Group]> groups;
 
+    // Автозапуск есть только у devmon.app, не у сборки из target.
+    in property <bool> can-autostart;
+    in-out property <bool> autostart;
+    in property <string> autostart-error;
+    callback toggle-autostart(on: bool);
+
     // Пустой id открывает окно без выбора проекта.
     callback open(id: string);
     callback dismiss();
@@ -392,6 +398,21 @@ export component Popover inherits Window {
             }
         }
         Rectangle { height: 1px; background: Theme.line; }
+        if root.can-autostart: VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            CheckBox {
+                text: "Запускать при входе в систему";
+                checked <=> root.autostart;
+                toggled => { root.toggle-autostart(self.checked); }
+            }
+            if root.autostart-error != "": Text {
+                text: root.autostart-error;
+                font-size: 11px;
+                color: Theme.alert;
+                wrap: word-wrap;
+            }
+        }
         HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;

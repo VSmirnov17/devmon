@@ -1,5 +1,6 @@
 //! Показывает, какие проекты и ИИ-сессии занимают память, и останавливает dev-серверы проекта.
 
+mod autostart;
 mod scan;
 mod stop;
 mod ui;
@@ -14,16 +15,22 @@ const ROWS_PER_GROUP: usize = 6;
 const USAGE: &str = "\
 devmon                 показать память по проектам и ИИ-сессиям
 devmon stop <проект>   остановить dev-серверы проекта (спросит подтверждение)
-devmon ui              открыть окно и иконку в строке меню
+devmon ui              открыть окно и иконку в строке меню (с --hidden только иконку)
+devmon autostart on|off   запускать devmon.app при входе в систему
 ";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
+        // Из Finder программа запускается без аргументов.
+        [] if autostart::app_exe().is_some() => ui::run(true),
         [] => report(),
         ["stop", project] => stop_project(project),
-        ["ui"] => ui::run(),
+        ["ui"] => ui::run(true),
+        ["ui", "--hidden"] => ui::run(false),
+        ["autostart", "on"] => autostart::set(true),
+        ["autostart", "off"] => autostart::set(false),
         ["help" | "-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())

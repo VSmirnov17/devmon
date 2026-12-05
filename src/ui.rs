@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::{NSEvent, NSScreen};
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::winit::event_loop::EventLoop;
@@ -21,6 +23,7 @@ use slint::{
     Weak,
 };
 
+use crate::autostart;
 use crate::scan::{self, Snapshot, age, size};
 use crate::stop::{self, How, Target};
 
@@ -50,11 +53,12 @@ struct View {
     visible: Arc<AtomicBool>,
 }
 
-pub fn run() -> Result<(), String> {
-    start().map_err(|e| e.to_string())
+/// Без `show` появляется только иконка: так программа стартует при входе в систему.
+pub fn run(show: bool) -> Result<(), String> {
+    start(show).map_err(|e| e.to_string())
 }
 
-fn start() -> Result<(), slint::PlatformError> {
+fn start(show: bool) -> Result<(), slint::PlatformError> {
     // Accessory: программа живёт в строке меню и не занимает место в Dock.
     let mut builder = EventLoop::with_user_event();
     builder.with_activation_policy(ActivationPolicy::Accessory);
@@ -88,15 +92,68 @@ fn start() -> Result<(), slint::PlatformError> {
         window: window.as_weak(),
         popover: popover.as_weak(),
         tray: tray.as_weak(),
-        visible: Arc::new(AtomicBool::new(true)),
+        visible: Arc::new(AtomicBool::new(show)),
     };
     let (tx, rx) = channel();
     connect_window(&window, &view, &tx);
     connect_popover(&popover, &tray, &view, &tx);
 
+    let reopen = {
+        let (view, tx) = (view.clone(), tx.clone());
+        Reopen::new(Box::new(move || present(&view.window.unwrap(), &view, &tx)))
+    };
+    // AppKit ставит свой обработчик при запуске цикла событий, поэтому наш ставим после него.
+    // Менеджер событий не удерживает обработчик, он живёт в `reopen` до конца функции.
+    let handler = reopen.clone();
+    slint::Timer::single_shot(Duration::ZERO, move || handler.listen());
+
     std::thread::spawn(move || worker(&rx, &view));
-    window.show()?;
+    if show {
+        window.show()?;
+    }
     slint::run_event_loop()
+}
+
+define_class!(
+    // SAFETY: у NSObject нет требований к наследникам, Drop у Reopen нет.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Box<dyn Fn()>]
+    /// Повторный запуск devmon.app: macOS не создаёт вторую копию, а шлёт событие первой.
+    struct Reopen;
+
+    impl Reopen {
+        #[unsafe(method(reopen:reply:))]
+        fn reopen(&self, _event: *mut AnyObject, _reply: *mut AnyObject) {
+            (self.ivars())();
+        }
+    }
+);
+
+impl Reopen {
+    fn new(action: Box<dyn Fn()>) -> Retained<Self> {
+        let mtm = MainThreadMarker::new().expect("окна создаются в главном потоке");
+        let this = Self::alloc(mtm).set_ivars(action);
+        // SAFETY: обычный init у NSObject.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn listen(&self) {
+        let class = u32::from_be_bytes(*b"aevt");
+        let id = u32::from_be_bytes(*b"rapp");
+        // SAFETY: сигнатуры совпадают с NSAppleEventManager, метод reopen:reply: объявлен выше.
+        unsafe {
+            let manager: Retained<AnyObject> =
+                msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let _: () = msg_send![
+                &*manager,
+                setEventHandler: self,
+                andSelector: sel!(reopen:reply:),
+                forEventClass: class,
+                andEventID: id,
+            ];
+        }
+    }
 }
 
 // Ошибка send ниже значит, что фоновый поток завершился вместе с программой.
@@ -147,6 +204,15 @@ fn connect_popover(popover: &Popover, tray: &Tray, view: &View, tx: &Sender<Comm
         }
     };
 
+    popover.set_can_autostart(autostart::app_exe().is_some());
+    popover.set_autostart(autostart::is_enabled());
+    let weak = popover.as_weak();
+    popover.on_toggle_autostart(move |on| {
+        let p = weak.unwrap();
+        let error = autostart::set(on).err().unwrap_or_default();
+        p.set_autostart(autostart::is_enabled());
+        p.set_autostart_error(error.into());
+    });
     popover.on_dismiss(hide.clone());
     popover.on_quit(|| {
         // Ошибка возможна, только если цикл событий уже завершён.

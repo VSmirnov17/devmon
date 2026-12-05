@@ -5,3 +5,7 @@
 ## Правила
 
 - Context7 MCP обязателен: перед кодом, конфигом или командой с любой библиотекой сначала получить её актуальную документацию через `resolve-library-id` и `query-docs`, для версии из `Cargo.toml`.
+
+## Сборка
+
+- `./bundle.sh` собирает `target/devmon.app`, `./bundle.sh --install` ещё и ставит его в `/Applications`.
