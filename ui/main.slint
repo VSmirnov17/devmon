@@ -1,0 +1,117 @@
+import { Button, ListView, Palette } from "std-widgets.slint";
+
+export struct Line {
+    header: bool,
+    mem: string,
+    text: string,
+    note: string,
+    orphan: bool,
+    // Путь проекта и число процессов, которые можно остановить; только у заголовков.
+    project: string,
+    stoppable: int,
+}
+
+export component MainWindow inherits Window {
+    title: "devmon";
+    preferred-width: 760px;
+    preferred-height: 640px;
+    min-width: 520px;
+    min-height: 320px;
+    background: Palette.background;
+
+    in property <[Line]> lines;
+    in property <string> total: "Собираю данные…";
+    in property <string> status;
+    in property <string> confirm-title;
+    in property <[string]> confirm-lines;
+    in-out property <bool> confirming;
+    in-out property <bool> busy;
+
+    callback refresh();
+    callback ask(project: string);
+    callback stop();
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.total; font-size: 16px; font-weight: 600; overflow: elide; }
+                if root.status != "": Text { text: root.status; wrap: word-wrap; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    text: "Обновить";
+                    enabled: !root.busy && !root.confirming;
+                    clicked => { root.refresh(); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        if !root.confirming: ListView {
+            vertical-stretch: 1;
+            for line in root.lines: HorizontalLayout {
+                height: line.header ? 44px : 24px;
+                padding-left: 12px;
+                padding-right: 20px;
+                spacing: 12px;
+                Text {
+                    width: 72px;
+                    text: line.mem;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    font-weight: line.header ? 700 : 400;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: line.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    font-weight: line.header ? 700 : 400;
+                }
+                Text {
+                    text: line.note;
+                    vertical-alignment: center;
+                    color: line.orphan ? (Palette.color-scheme == ColorScheme.dark ? #ffab5e : #a84a00) : Palette.foreground;
+                }
+                if line.stoppable > 0: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Остановить: " + line.stoppable;
+                        accessible-label: "Остановить dev-серверы " + line.project;
+                        enabled: !root.busy;
+                        clicked => { root.ask(line.project); }
+                    }
+                }
+            }
+        }
+
+        if root.confirming: VerticalLayout {
+            vertical-stretch: 1;
+            padding: 12px;
+            spacing: 12px;
+            Text { text: root.confirm-title; font-size: 16px; font-weight: 600; wrap: word-wrap; }
+            ListView {
+                vertical-stretch: 1;
+                for item in root.confirm-lines: Text {
+                    height: 24px;
+                    text: item;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { text: "Отмена"; clicked => { root.confirming = false; } }
+                Button { text: "Остановить"; clicked => { root.stop(); } }
+            }
+        }
+    }
+}

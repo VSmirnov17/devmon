@@ -2,6 +2,7 @@
 
 mod scan;
 mod stop;
+mod ui;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -12,6 +13,7 @@ const ROWS_PER_GROUP: usize = 6;
 const USAGE: &str = "\
 devmon                 показать память по проектам и ИИ-сессиям
 devmon stop <проект>   остановить dev-серверы проекта (спросит подтверждение)
+devmon ui              открыть окно
 ";
 
 fn main() {
@@ -20,6 +22,7 @@ fn main() {
     let result = match args[..] {
         [] => report(),
         ["stop", project] => stop_project(project),
+        ["ui"] => ui::run(),
         ["help" | "-h" | "--help"] => {
             print!("{USAGE}");
             Ok(())
