@@ -4,22 +4,27 @@ import { Palette } from "std-widgets.slint";
 export enum Kind { forgotten, project, agent }
 
 export global Theme {
-    property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <color> window: dark ? #1e2327 : #f3f5f7;
-    out property <color> raised: dark ? #2a3036 : #ffffff;
-    out property <color> hover: dark ? #2a3036 : #e6eaee;
-    out property <color> line: dark ? #3b434a : #d5dbe0;
-    out property <color> text: dark ? #e8ecef : #1b2329;
-    out property <color> muted: dark ? #a3aeb7 : #56626c;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> window: dark ? #1a1a2e : #f4f4fa;
+    out property <brush> backdrop: dark ? @linear-gradient(160deg, #1d1b33 0%, #15151f 100%)
+        : @linear-gradient(160deg, #f7f6fd 0%, #eef0f7 100%);
+    out property <color> raised: dark ? #25243a : #ffffff;
+    out property <color> hover: dark ? #2f2d4a : #ecebf8;
+    out property <color> line: dark ? #36344f : #e1e0ee;
+    out property <color> text: dark ? #eeedf7 : #1c1b2b;
+    out property <color> muted: dark ? #a3a1bd : #5f5d75;
     out property <color> alert: dark ? #f5a06b : #a8450e;
-    out property <color> focus: dark ? #7cc4d2 : #1f6f7e;
+    out property <color> focus: dark ? #b29cff : #6a4fe0;
+    out property <color> accent: dark ? #9b7cf6 : #6a4fe0;
+    out property <brush> accent-fill: @linear-gradient(90deg, #7a5cf0 0%, #a46cf2 100%);
+    out property <color> ok: #34c759;
     // Текст поверх цветных заливок.
     out property <color> on-fill: dark ? #14181b : #ffffff;
 
     public pure function fill(kind: Kind) -> color {
         if (kind == Kind.forgotten) { return dark ? #f08a4b : #bd5316; }
-        if (kind == Kind.agent) { return dark ? #a893e6 : #7159b0; }
-        return dark ? #58aebd : #2a7785;
+        if (kind == Kind.agent) { return dark ? #a38bf5 : #7357e6; }
+        return dark ? #5aa9f0 : #2f7fd6;
     }
 }
 
@@ -28,6 +33,7 @@ export component Btn inherits Rectangle {
     in property <string> label: text;
     in property <bool> enabled: true;
     in property <bool> danger;
+    in property <bool> primary;
     callback clicked();
 
     accessible-role: button;
@@ -36,12 +42,13 @@ export component Btn inherits Rectangle {
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
 
     forward-focus: fs;
-    height: 28px;
-    min-width: txt.preferred-width + 24px;
-    border-radius: 7px;
-    border-width: fs.has-focus ? 2px : danger ? 0px : 1px;
+    height: 32px;
+    min-width: txt.preferred-width + 28px;
+    border-radius: 9px;
+    border-width: fs.has-focus ? 2px : danger || primary ? 0px : 1px;
     border-color: fs.has-focus ? Theme.focus : Theme.line;
     background: danger ? (touch.has-hover ? Theme.fill(Kind.forgotten).darker(12%) : Theme.fill(Kind.forgotten))
+        : primary ? Theme.accent-fill
         : touch.has-hover ? Theme.hover : Theme.raised;
     opacity: root.enabled ? 1 : 0.5;
 
@@ -59,8 +66,8 @@ export component Btn inherits Rectangle {
     txt := Text {
         text: root.text;
         font-size: 13px;
-        font-weight: 500;
-        color: root.danger ? Theme.on-fill : Theme.text;
+        font-weight: root.primary ? 600 : 500;
+        color: root.primary ? #ffffff : root.danger ? Theme.on-fill : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -79,7 +86,7 @@ export component Strip inherits Rectangle {
     in property <[Piece]> pieces;
     in property <bool> labels;
     background: Theme.line;
-    border-radius: 6px;
+    border-radius: 8px;
     clip: true;
     accessible-role: none;
     for piece in root.pieces: Rectangle {
@@ -87,7 +94,7 @@ export component Strip inherits Rectangle {
         // Зазор между кусками, но не после последнего.
         width: max(1px, piece.share * root.width - (piece.start + piece.share > 0.999 ? 0px : 2px));
         height: root.height;
-        background: Theme.fill(piece.kind);
+        background: @linear-gradient(90deg, Theme.fill(piece.kind) 0%, Theme.fill(piece.kind).brighter(15%) 100%);
         if root.labels && self.width > 64px: Text {
             x: 8px;
             width: parent.width - 16px;
@@ -125,5 +132,83 @@ export component LegendItem inherits HorizontalLayout {
         font-weight: 600;
         color: Theme.text;
         vertical-alignment: center;
+    }
+}
+
+// Кольцо: те же куски, что у ленты, по кругу. Число в центре.
+export component Ring inherits Rectangle {
+    in property <[Piece]> pieces;
+    in property <string> total;
+    in property <string> caption;
+    in property <length> thickness: 12px;
+    accessible-role: none;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: transparent;
+        stroke: Theme.line;
+        stroke-width: root.thickness;
+        MoveTo { x: 50; y: 6; }
+        ArcTo { x: 50; y: 94; radius-x: 44; radius-y: 44; sweep: true; }
+        ArcTo { x: 50; y: 6; radius-x: 44; radius-y: 44; sweep: true; }
+    }
+    for piece in root.pieces: Path {
+        // Полный круг дугой не нарисовать, поэтому чуть меньше 360°, и зазор между кусками.
+        property <angle> a0: piece.start * 360deg + 1.5deg;
+        property <angle> a1: min(piece.start + piece.share, 0.999) * 360deg - 1.5deg;
+        visible: self.a1 > self.a0;
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: transparent;
+        stroke: Theme.fill(piece.kind);
+        stroke-width: root.thickness;
+        MoveTo { x: 50 + 44 * sin(a0); y: 50 - 44 * cos(a0); }
+        ArcTo {
+            x: 50 + 44 * sin(a1);
+            y: 50 - 44 * cos(a1);
+            radius-x: 44;
+            radius-y: 44;
+            large-arc: a1 - a0 > 180deg;
+            sweep: true;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.total; font-size: root.height * 0.15; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+        if root.caption != "": Text { text: root.caption; font-size: 11px; color: Theme.muted; horizontal-alignment: center; }
+    }
+}
+
+// Карточка одной категории памяти.
+export component StatCard inherits Rectangle {
+    in property <Kind> kind;
+    in property <string> mem;
+    border-radius: 12px;
+    background: Theme.fill(kind).with-alpha(Theme.dark ? 0.16 : 0.09);
+    border-width: 1px;
+    border-color: Theme.fill(kind).with-alpha(0.25);
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 12px; height: 12px; border-radius: 4px; background: Theme.fill(root.kind); }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.kind == Kind.forgotten ? "Забытые" : root.kind == Kind.agent ? "ИИ-сессии" : "Проекты";
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text { text: root.mem; font-size: 12px; color: Theme.fill(root.kind); font-weight: 600; }
+        }
     }
 }

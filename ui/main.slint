@@ -1,5 +1,5 @@
-import { CheckBox, Palette, ScrollView } from "std-widgets.slint";
-import { Btn, Kind, LegendItem, Piece, Strip, Theme } from "theme.slint";
+import { Palette, ScrollView, Switch } from "std-widgets.slint";
+import { Btn, Kind, LegendItem, Piece, Ring, StatCard, Strip, Theme } from "theme.slint";
 export { Kind, Piece }
 
 export struct Proc {
@@ -67,9 +67,20 @@ component GroupRow inherits VerticalLayout {
     callback toggle();
     callback stop();
 
+    padding-bottom: 8px;
+    card := Rectangle {
+    border-radius: 12px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
     head := Rectangle {
-        height: 54px;
-        border-radius: 8px;
+        height: 56px;
+        border-top-left-radius: 12px;
+        border-top-right-radius: 12px;
+        // Раскрытая группа продолжается вниз, низ шапки прямой.
+        border-bottom-left-radius: group.open ? 0px : 12px;
+        border-bottom-right-radius: group.open ? 0px : 12px;
         background: touch.has-hover ? Theme.hover : transparent;
         border-width: fs.has-focus ? 2px : 0px;
         border-color: Theme.focus;
@@ -109,7 +120,7 @@ component GroupRow inherits VerticalLayout {
             }
             VerticalLayout {
                 alignment: center;
-                Rectangle { width: 10px; height: 10px; border-radius: 3px; background: Theme.fill(group.kind); }
+                Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Theme.fill(group.kind); }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -156,11 +167,15 @@ component GroupRow inherits VerticalLayout {
             }
         }
     }
+    if group.open: Rectangle { height: 1px; background: Theme.line; }
     if group.open: VerticalLayout {
-        padding-left: 50px;
+        padding-left: 48px;
         padding-right: 12px;
-        padding-bottom: 10px;
+        padding-top: 6px;
+        padding-bottom: 8px;
         for proc in group.procs: ProcRow { proc: proc; }
+    }
+    }
     }
 }
 
@@ -170,7 +185,7 @@ export component MainWindow inherits Window {
     preferred-height: 640px;
     min-width: 560px;
     min-height: 420px;
-    background: Theme.window;
+    background: Theme.backdrop;
 
     in property <Summary> summary;
     in property <[Group]> groups;
@@ -194,25 +209,34 @@ export component MainWindow inherits Window {
             padding-left: 22px;
             padding-right: 22px;
             padding-bottom: 14px;
-            spacing: 12px;
-            Text {
-                text: root.loaded ? "Проекты и ИИ-сессии занимают " + root.summary.total : "Считаю память…";
-                font-size: 20px;
-                font-weight: 600;
-                color: Theme.text;
-                overflow: elide;
+            spacing: 14px;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: "Процессы и ИИ-сессии"; font-size: 22px; font-weight: 700; color: Theme.text; overflow: elide; }
+                Text {
+                    text: root.loaded ? "Занято " + root.summary.total + " · групп: " + root.groups.length : "Считаю память…";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
             }
-            Strip { height: 32px; labels: true; pieces: root.summary.pieces; }
+            HorizontalLayout {
+                spacing: 18px;
+                Ring { width: 128px; height: 128px; thickness: 11px; pieces: root.summary.pieces; total: root.summary.total; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        StatCard { horizontal-stretch: 1; kind: Kind.agent; mem: root.summary.agents; }
+                        StatCard { horizontal-stretch: 1; kind: Kind.project; mem: root.summary.projects; }
+                        StatCard { horizontal-stretch: 1; kind: Kind.forgotten; mem: root.summary.forgotten; }
+                    }
+                    Strip { height: 34px; labels: true; pieces: root.summary.pieces; }
+                }
+            }
             HorizontalLayout {
                 height: 18px;
-                spacing: 18px;
-                HorizontalLayout {
-                    alignment: start;
-                    spacing: 18px;
-                    LegendItem { kind: Kind.forgotten; mem: root.summary.forgotten; }
-                    LegendItem { kind: Kind.project; mem: root.summary.projects; }
-                    LegendItem { kind: Kind.agent; mem: root.summary.agents; }
-                }
                 Text {
                     horizontal-stretch: 1;
                     min-width: 0px;
@@ -225,7 +249,6 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        Rectangle { height: 1px; background: Theme.line; }
         if root.loaded && root.groups.length == 0: Text {
             vertical-stretch: 1;
             text: "Сейчас ничего не запущено.\nЗапустите dev-сервер или ИИ-сессию, и они появятся здесь.";
@@ -237,7 +260,9 @@ export component MainWindow inherits Window {
         if !root.loaded || root.groups.length > 0: ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding: 10px;
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 14px;
                 alignment: start;
                 for group in root.groups: GroupRow {
                     group: group;
@@ -262,8 +287,8 @@ export component MainWindow inherits Window {
             Rectangle {
                 width: min(480px, root.width - 48px);
                 height: sheet.preferred-height;
-                background: Theme.window;
-                border-radius: 12px;
+                background: Theme.raised;
+                border-radius: 14px;
                 border-width: 1px;
                 border-color: Theme.line;
                 sheet := VerticalLayout {
@@ -307,7 +332,7 @@ export component Popover inherits Window {
     title: "devmon кратко";
     width: 320px;
     height: content.preferred-height;
-    background: Theme.window;
+    background: Theme.backdrop;
     forward-focus: keys;
 
     in property <Summary> summary;
@@ -337,14 +362,32 @@ export component Popover inherits Window {
         VerticalLayout {
             padding-left: 16px;
             padding-right: 16px;
-            spacing: 10px;
-            Text { text: "Занято " + root.summary.total; font-size: 16px; font-weight: 600; color: Theme.text; }
-            Strip { height: 14px; pieces: root.summary.pieces; }
-            VerticalLayout {
-                spacing: 4px;
-                LegendItem { kind: Kind.forgotten; mem: root.summary.forgotten; }
-                LegendItem { kind: Kind.project; mem: root.summary.projects; }
-                LegendItem { kind: Kind.agent; mem: root.summary.agents; }
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 10px;
+                Image { width: 30px; height: 30px; source: @image-url("app-icon.png"); }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "DevMon"; font-size: 15px; font-weight: 700; color: Theme.text; }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.ok; } }
+                        Text { text: "Мониторинг активен"; font-size: 11px; color: Theme.muted; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                Ring { width: 112px; height: 112px; thickness: 10px; pieces: root.summary.pieces; total: root.summary.total; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 8px;
+                    LegendItem { kind: Kind.agent; mem: root.summary.agents; }
+                    LegendItem { kind: Kind.project; mem: root.summary.projects; }
+                    LegendItem { kind: Kind.forgotten; mem: root.summary.forgotten; }
+                }
             }
         }
         Rectangle { height: 1px; background: Theme.line; }
@@ -401,7 +444,7 @@ export component Popover inherits Window {
         if root.can-autostart: VerticalLayout {
             padding-left: 16px;
             padding-right: 16px;
-            CheckBox {
+            Switch {
                 text: "Запускать при входе в систему";
                 checked <=> root.autostart;
                 toggled => { root.toggle-autostart(self.checked); }
@@ -416,8 +459,8 @@ export component Popover inherits Window {
         HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
-            alignment: space-between;
-            Btn { text: "Открыть окно"; clicked => { root.open(""); } }
+            spacing: 8px;
+            Btn { horizontal-stretch: 1; primary: true; text: "Открыть DevMon"; clicked => { root.open(""); } }
             Btn { text: "Выйти"; clicked => { root.quit(); } }
         }
     }
