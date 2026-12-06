@@ -24,10 +24,10 @@ pub fn is_enabled() -> bool {
 
 /// Действует со следующего входа: launchd читает файл сам, вторую копию сейчас не запускаем.
 pub fn set(on: bool) -> Result<(), String> {
-    let file = agent_file().ok_or("не удалось определить домашнюю папку")?;
+    let file = agent_file().ok_or("could not find the home folder")?;
     let result = if on {
         let exe = app_exe().ok_or(
-            "автозапуск работает только у devmon.app, соберите его: ./bundle.sh --install",
+            "open at login works only for devmon.app, build it with: ./bundle.sh --install",
         )?;
         file.parent()
             .map_or(Ok(()), std::fs::create_dir_all)

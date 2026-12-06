@@ -35,12 +35,12 @@ pub fn find_project(snap: &Snapshot, query: &str) -> Result<String, String> {
     }
     names.retain(|n| n.rsplit('/').next() == Some(query.as_str()));
     match names[..] {
-        [] => Err(format!("у проекта «{query}» нет запущенных процессов")),
+        [] => Err(format!("project \"{query}\" has no running processes")),
         [one] => Ok(one.clone()),
         _ => {
             let list: Vec<_> = names.iter().map(|n| n.as_str()).collect();
             Err(format!(
-                "подходит несколько проектов, укажите путь: {}",
+                "several projects match, give the path: {}",
                 list.join(", ")
             ))
         }
@@ -206,7 +206,7 @@ mod tests {
         assert!(left.is_empty());
         assert!(
             child.try_wait().unwrap().is_none(),
-            "чужой процесс остановлен"
+            "another process was stopped"
         );
         child.kill().unwrap();
         child.wait().unwrap();

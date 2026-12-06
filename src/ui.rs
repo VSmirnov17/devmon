@@ -25,6 +25,7 @@ use slint::{
 };
 
 use crate::autostart;
+use crate::i18n::{self, fill};
 use crate::scan::{self, Snapshot, age, size};
 use crate::single;
 use crate::stop::{self, How, Target};
@@ -57,10 +58,11 @@ struct View {
 
 /// Без `show` появляется только иконка: так программа стартует при входе в систему.
 pub fn run(show: bool) -> Result<(), String> {
+    i18n::load();
     let path = single::socket()?;
     let claimed = single::claim(&path, show).map_err(|e| format!("{}: {e}", path.display()))?;
     let Some(listener) = claimed else {
-        println!("devmon уже работает, его иконка в строке меню");
+        println!("devmon is already running, see its menu bar icon");
         return Ok(());
     };
     start(show, listener).map_err(|e| e.to_string())
@@ -92,6 +94,7 @@ fn start(show: bool, listener: UnixListener) -> Result<(), slint::PlatformError>
     let popover = Popover::new()?;
     popover.window();
     let tray = Tray::new()?;
+    apply_language(&window, &popover, &tray);
 
     window.set_groups(ModelRc::from(Rc::new(VecModel::<Group>::default())));
     popover.set_groups(ModelRc::from(Rc::new(VecModel::<Group>::default())));
@@ -187,7 +190,7 @@ fn connect_window(window: &MainWindow, view: &View, tx: &Sender<Command>) {
         let w = weak.unwrap();
         w.set_confirming(false);
         w.set_busy(true);
-        w.set_status("Останавливаю…".into());
+        w.set_status(i18n::t().stopping.into());
         drop(send.send(Command::Stop));
     });
     let view = view.clone();
@@ -212,7 +215,7 @@ fn connect_popover(popover: &Popover, tray: &Tray, view: &View, tx: &Sender<Comm
                 return;
             }
             if let Err(e) = p.hide() {
-                eprintln!("devmon: окошко не закрылось: {e}");
+                eprintln!("devmon: popover did not close: {e}");
             }
             hidden_at.set(Some(Instant::now()));
             view.visible.store(
@@ -230,6 +233,17 @@ fn connect_popover(popover: &Popover, tray: &Tray, view: &View, tx: &Sender<Comm
         let error = autostart::set(on).err().unwrap_or_default();
         p.set_autostart(autostart::is_enabled());
         p.set_autostart_error(error.into());
+    });
+    popover.set_lang_codes(model(i18n::LANGS.iter().map(|l| l.0.to_uppercase().into()).collect()));
+    popover.set_lang_names(model(i18n::LANGS.iter().map(|l| l.1.into()).collect()));
+    let (v, send) = (view.clone(), tx.clone());
+    popover.on_pick_language(move |index| {
+        if let Err(e) = i18n::save(index as usize) {
+            eprintln!("devmon: language not saved: {e}");
+        }
+        apply_language(&v.window.unwrap(), &v.popover.unwrap(), &v.tray.unwrap());
+        // Подписи групп и размеры собираются в Rust, их пересчитает опрос.
+        drop(send.send(Command::Refresh));
     });
     popover.on_dismiss(hide.clone());
     popover.on_quit(|| {
@@ -277,10 +291,37 @@ fn connect_popover(popover: &Popover, tray: &Tray, view: &View, tx: &Sender<Comm
     });
 }
 
+fn apply_language(window: &MainWindow, popover: &Popover, tray: &Tray) {
+    let t = i18n::t();
+    let texts = Texts {
+        title: t.title.into(),
+        used: t.used.into(),
+        groups: t.groups.into(),
+        counting: t.counting.into(),
+        empty: t.empty.into(),
+        stop: t.stop.into(),
+        cancel: t.cancel.into(),
+        monitoring: t.monitoring.into(),
+        autostart: t.autostart.into(),
+        open: t.open.into(),
+        quit: t.quit.into(),
+        agents: t.agents.into(),
+        projects: t.projects.into(),
+        forgotten: t.forgotten.into(),
+        tip: t.tip.into(),
+        tip_forgotten: t.tip_forgotten.into(),
+        procs: t.procs.into(),
+    };
+    window.global::<L>().set_t(texts.clone());
+    popover.global::<L>().set_t(texts.clone());
+    tray.global::<L>().set_t(texts);
+    popover.set_language(i18n::current() as i32);
+}
+
 /// Показывает окно поверх других программ и сразу обновляет данные.
 fn present<T: ComponentHandle + 'static>(component: &T, view: &View, tx: &Sender<Command>) {
     if let Err(e) = component.show() {
-        eprintln!("devmon: окно не открылось: {e}");
+        eprintln!("devmon: window did not open: {e}");
         return;
     }
     view.visible.store(true, Ordering::Relaxed);
@@ -344,7 +385,7 @@ fn worker(rx: &Receiver<Command>, view: &View) {
                 refresh(view);
                 match result {
                     Ok(left) if left.is_empty() => {
-                        finish(&view.window, format!("Остановлено процессов: {count}"))
+                        finish(&view.window, fill(i18n::t().stopped, &[&count]))
                     }
                     Ok(left) if how == How::Ask => {
                         pending = left;
@@ -353,7 +394,7 @@ fn worker(rx: &Receiver<Command>, view: &View) {
                     }
                     Ok(left) => finish(
                         &view.window,
-                        format!("Продолжают работать, PID: {}", stop::pids(&left)),
+                        fill(i18n::t().still_running, &[&stop::pids(&left)]),
                     ),
                     Err(e) => finish(&view.window, e),
                 }
@@ -378,23 +419,14 @@ fn ask(
     project: &str,
     targets: &[Target],
 ) -> Result<(), slint::EventLoopError> {
+    let t = i18n::t();
     let name = split_name(project).0;
     if targets.is_empty() {
-        return finish(window, format!("{name}: останавливать уже нечего"));
+        return finish(window, fill(t.nothing_to_stop, &[&name]));
     }
     let mem: u64 = targets.iter().filter_map(|t| t.proc.mem).sum();
-    let text = format!(
-        "Процессов: {}, освободится {}. ИИ-сессии, терминалы и редакторы продолжат работать.",
-        targets.len(),
-        size(mem)
-    );
-    show_sheet(
-        window,
-        format!("Остановить {name}?"),
-        text,
-        "Остановить",
-        targets,
-    )
+    let text = fill(t.ask_text, &[&targets.len(), &size(mem)]);
+    show_sheet(window, fill(t.ask_title, &[&name]), text, t.stop, targets)
 }
 
 fn ask_force(
@@ -402,17 +434,9 @@ fn ask_force(
     count: usize,
     left: &[Target],
 ) -> Result<(), slint::EventLoopError> {
-    let text = format!(
-        "Не реагируют на остановку: {} из {count}. Их можно завершить сразу, но несохранённые данные пропадут.",
-        left.len()
-    );
-    show_sheet(
-        window,
-        "Завершить принудительно?".into(),
-        text,
-        "Завершить",
-        left,
-    )
+    let t = i18n::t();
+    let text = fill(t.force_text, &[&left.len(), &count]);
+    show_sheet(window, t.force_title.into(), text, t.force, left)
 }
 
 fn show_sheet(
@@ -547,9 +571,9 @@ impl GroupData {
 
 const KINDS: [Kind; 3] = [Kind::Forgotten, Kind::Project, Kind::Agent];
 
-/// "~/a/b" делится на "b" и "~/a", "claude в ~/a" на "claude" и "~/a".
+/// "~/a/b" делится на "b" и "~/a", "claude in ~/a" на "claude" и "~/a".
 fn split_name(id: &str) -> (&str, &str) {
-    if let Some(parts) = id.split_once(" в ") {
+    if let Some(parts) = id.split_once(" in ") {
         return parts;
     }
     match id.rsplit_once('/') {
@@ -593,19 +617,16 @@ fn group_data(snap: &Snapshot, g: &scan::Group) -> GroupData {
         .flat_map(|(_, r)| &r.ports)
         .map(u16::to_string)
         .collect();
+    let t = i18n::t();
     let mut note = Vec::new();
     if g.forgotten > 0 {
-        note.push(format!(
-            "забытых: {}, до {}",
-            g.forgotten,
-            age(g.forgotten_age)
-        ));
+        note.push(fill(t.forgotten_note, &[&g.forgotten, &age(g.forgotten_age)]));
     }
     if !ports.is_empty() {
-        note.push(format!("порт {}", ports.join(", ")));
+        note.push(fill(t.port, &[&ports.join(", ")]));
     }
     if note.is_empty() {
-        note.push(format!("процессов: {}", g.count));
+        note.push(format!("{} {}", t.procs, g.count));
     }
     // Как и в `devmon stop`, останавливать можно только проекты.
     let stoppable = if g.name.starts_with("~/") {
@@ -631,7 +652,7 @@ fn proc_row(label: &str, r: &scan::Row) -> Proc {
     let mut note = age(r.max_age);
     if !r.ports.is_empty() {
         let ports: Vec<_> = r.ports.iter().map(u16::to_string).collect();
-        note = format!("порт {}, {note}", ports.join(", "));
+        note = format!("{}, {note}", fill(i18n::t().port, &[&ports.join(", ")]));
     }
     Proc {
         text: if r.count > 1 {
@@ -674,12 +695,12 @@ mod tests {
 
         let rows: Vec<_> = groups.iter().map(|g| group_data(&snap, g)).collect();
         assert_eq!((rows[0].kind, rows[0].stoppable), (Kind::Forgotten, 2));
-        assert_eq!(rows[0].note, "забытых: 2, до 1 мин");
+        assert_eq!(rows[0].note, "forgotten: 2, up to 1 min");
         assert_eq!((rows[1].kind, rows[1].stoppable), (Kind::Agent, 0));
 
         assert_eq!(split_name("~/work/app"), ("app", "~/work"));
-        assert_eq!(split_name("claude в ~/work"), ("claude", "~/work"));
-        assert_eq!(split_name("Без проекта"), ("Без проекта", ""));
+        assert_eq!(split_name("claude in ~/work"), ("claude", "~/work"));
+        assert_eq!(split_name("No project"), ("No project", ""));
         assert!(summary(&[]).pieces.is_empty());
     }
 }

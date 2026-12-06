@@ -1,52 +1,54 @@
 # devmon
 
-Монитор памяти для разработчика на macOS. Показывает, сколько занимают ваши проекты и ИИ-сессии (Claude Code, Codex, OpenCode), а не отдельные процессы.
+A macOS menu bar app that shows how much memory your projects and AI coding sessions (Claude Code, Codex, OpenCode) take, grouped by project instead of by process.
 
-*A macOS menu bar app that groups memory usage by project and AI coding session.*
+## Features
 
-## Что умеет
+- Groups processes by project: the nearest git repository, or the nearest folder with a manifest. Git worktrees count as part of their main repository.
+- Shows AI sessions separately, together with everything they started: MCP servers, dev servers, shells.
+- Finds forgotten processes whose parent has exited, and marks the menu bar icon with an orange dot.
+- Stops a project's dev servers: gently first (SIGTERM), then offers to force quit those that ignore it.
+- Counts compressed memory too, so idle processes don't look empty.
+- Lives in the menu bar and can open at login.
+- Interface in English, Russian, Spanish, German, French and Portuguese. It follows the system language; to change it, click the language code in the top right corner of the menu bar popover.
 
-- Группирует процессы по проекту: ближайший git-репозиторий или папка с манифестом. Рабочие копии (git worktree) считаются частью основного репозитория.
-- Отдельно показывает ИИ-сессии и всё, что они запустили: MCP-серверы, dev-серверы, оболочки.
-- Находит забытые процессы, у которых умер родитель, и отмечает их оранжевой точкой на значке в строке меню.
-- Останавливает dev-серверы проекта: сначала мягко (SIGTERM), а если они не завершились, предлагает остановить принудительно.
-- Учитывает и сжатую память, поэтому простаивающие процессы не выглядят пустыми.
-- Живёт в строке меню, может запускаться при входе в систему.
+## Install
 
-## Установка
-
-Нужны macOS 11+ и [Rust](https://rustup.rs).
+Requires macOS 11+ on Apple Silicon and [Rust](https://rustup.rs).
 
 ```sh
 git clone https://github.com/VSmirnov17/devmon.git
 cd devmon
-./bundle.sh --install   # соберёт devmon.app и поставит в /Applications
+./bundle.sh --install   # builds devmon.app and copies it to /Applications
 ```
 
-`./bundle.sh` без ключа только соберёт `target/devmon.app`.
+`./bundle.sh` without the flag only builds `target/devmon.app`.
 
-Приложение подписано без сертификата разработчика. Если передаёте собранный `.app` на другой Mac, при первом запуске там нужно разрешить его в «Системные настройки → Конфиденциальность и безопасность» или выполнить:
+The app is signed ad hoc, without a developer certificate. If you copy a built `.app` to another Mac, allow it on first launch in System Settings → Privacy & Security, or run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/devmon.app
 ```
 
-## Командная строка
+Building from source on the target Mac avoids this step.
+
+## Command line
 
 ```sh
-devmon                 # отчёт в терминал (при запуске из сборки, не из .app)
-devmon ui              # окно и значок в строке меню
-devmon ui --hidden     # только значок в строке меню
-devmon stop <проект>   # остановить dev-серверы проекта
-devmon autostart on    # запускать при входе в систему (только devmon.app)
-devmon autostart off
+devmon                     # print a memory report (when run from a build, not from the .app)
+devmon ui                  # open the window and the menu bar icon
+devmon ui --hidden         # menu bar icon only
+devmon stop <project>      # stop the project's dev servers, asks first
+devmon autostart on|off    # open devmon.app at login
 ```
 
-## Разработка
+The command line output is always in English.
+
+## Development
 
 ```sh
 cargo run -- ui
 cargo test
 ```
 
-Интерфейс сделан на [Slint](https://slint.dev), файлы в `ui/`. Логика в `src/`: `scan.rs` собирает процессы и группирует их, `stop.rs` останавливает, `ui.rs` связывает данные с окном.
+The UI is built with [Slint](https://slint.dev) and lives in `ui/`. The logic is in `src/`: `scan.rs` collects and groups processes, `stop.rs` stops them, `ui.rs` connects the data to the windows, and `i18n.rs` holds the translations. To add a language, add a table to `i18n.rs` and list it in `LANGS`.

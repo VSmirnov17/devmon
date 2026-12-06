@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub fn socket() -> Result<PathBuf, String> {
     // Не $TMPDIR: у терминала и launchd он может отличаться.
-    let home = std::env::home_dir().ok_or("не удалось определить домашнюю папку")?;
+    let home = std::env::home_dir().ok_or("could not find the home folder")?;
     Ok(home.join("Library/Caches/local.devmon.sock"))
 }
 

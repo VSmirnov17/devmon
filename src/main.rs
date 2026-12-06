@@ -1,6 +1,7 @@
 //! Показывает, какие проекты и ИИ-сессии занимают память, и останавливает dev-серверы проекта.
 
 mod autostart;
+mod i18n;
 mod scan;
 mod single;
 mod stop;
@@ -14,10 +15,10 @@ use stop::How;
 
 const ROWS_PER_GROUP: usize = 6;
 const USAGE: &str = "\
-devmon                 показать память по проектам и ИИ-сессиям
-devmon stop <проект>   остановить dev-серверы проекта (спросит подтверждение)
-devmon ui              открыть окно и иконку в строке меню (с --hidden только иконку)
-devmon autostart on|off   запускать devmon.app при входе в систему
+devmon                 show memory by project and AI session
+devmon stop <project>  stop the project's dev servers (asks first)
+devmon ui              open the window and menu bar icon (--hidden: icon only)
+devmon autostart on|off   open devmon.app at login
 ";
 
 fn main() {
@@ -61,11 +62,11 @@ fn stop_project(query: &str) -> Result<(), String> {
     let in_project = snap.groups.values().filter(|n| **n == project).count();
     let skipped = in_project - targets.len();
     if targets.is_empty() {
-        println!("{project}: dev-серверов нет, останавливать нечего (других процессов: {skipped})");
+        println!("{project}: no dev servers, nothing to stop (other processes: {skipped})");
         return Ok(());
     }
 
-    println!("{project}, будут остановлены:");
+    println!("{project}, will stop:");
     for t in &targets {
         let mem = size(t.proc.mem.unwrap_or(0));
         println!(
@@ -78,36 +79,36 @@ fn stop_project(query: &str) -> Result<(), String> {
     }
     let count = targets.len();
     let mem: u64 = targets.iter().filter_map(|t| t.proc.mem).sum();
-    println!("Всего: {count}, {}", size(mem));
+    println!("Total: {count}, {}", size(mem));
     if skipped > 0 {
-        println!("Останутся ИИ-сессии, оболочки, редакторы и прочее: {skipped}");
+        println!("AI sessions, shells, editors and others keep running: {skipped}");
     }
-    if !confirm("Остановить?")? {
-        println!("Отменено, ничего не остановлено");
+    if !confirm("Stop?")? {
+        println!("Cancelled, nothing stopped");
         return Ok(());
     }
 
     let mut left = stop::terminate(targets, How::Ask)?;
     if !left.is_empty() {
-        println!("Не реагируют на остановку: {} из {count}", left.len());
-        if confirm("Завершить их принудительно? Несохранённые данные пропадут.")?
+        println!("Not responding to stop: {} of {count}", left.len());
+        if confirm("Force quit them? Unsaved data will be lost.")?
         {
             left = stop::terminate(left, How::Force)?;
         }
     }
     if left.is_empty() {
-        println!("Готово, все процессы завершились");
+        println!("Done, all processes exited");
         return Ok(());
     }
     Err(format!(
-        "продолжают работать {} из {count}, PID: {}",
+        "still running {} of {count}, PID: {}",
         left.len(),
         stop::pids(&left)
     ))
 }
 
 fn confirm(question: &str) -> Result<bool, String> {
-    print!("{question} Введите «да»: ");
+    print!("{question} Type \"yes\": ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut answer = String::new();
     std::io::stdin()
@@ -125,7 +126,7 @@ fn render(snap: &Snapshot) -> String {
     for g in &groups {
         let _ = writeln!(
             out,
-            "{:>9}  {}  (процессов: {})",
+            "{:>9}  {}  (processes: {})",
             size(g.mem),
             g.name,
             g.count
@@ -140,16 +141,16 @@ fn render(snap: &Snapshot) -> String {
             );
             if !r.ports.is_empty() {
                 let list: Vec<_> = r.ports.iter().map(u16::to_string).collect();
-                let _ = write!(out, ", порт {}", list.join(", "));
+                let _ = write!(out, ", port {}", list.join(", "));
             }
             if r.orphans > 0 {
-                let _ = write!(out, "  [без родителя: {}]", r.orphans);
+                let _ = write!(out, "  [orphaned: {}]", r.orphans);
             }
             out.push('\n');
         }
         if g.rows.len() > ROWS_PER_GROUP {
             let rest: u64 = g.rows[ROWS_PER_GROUP..].iter().map(|(_, r)| r.mem).sum();
-            let _ = writeln!(out, "{:>9}    остальные", size(rest));
+            let _ = writeln!(out, "{:>9}    others", size(rest));
         }
         out.push('\n');
     }
@@ -162,7 +163,7 @@ fn render(snap: &Snapshot) -> String {
     let count = snap.groups.len();
     let _ = writeln!(
         out,
-        "Итого: {}, процессов: {count}, без родителя: {orphans}",
+        "Total: {}, processes: {count}, orphaned: {orphans}",
         size(mem)
     );
     let unknown = snap
@@ -171,10 +172,10 @@ fn render(snap: &Snapshot) -> String {
         .filter(|pid| snap.procs[pid].mem.is_none())
         .count();
     if unknown > 0 {
-        let _ = writeln!(out, "Память неизвестна у процессов: {unknown}");
+        let _ = writeln!(out, "Memory unknown for processes: {unknown}");
     }
     if snap.services.is_none() {
-        out.push_str("Процессы без родителя не определялись: нет списка служб launchd\n");
+        out.push_str("Orphaned processes not detected: no launchd service list\n");
     }
     out
 }

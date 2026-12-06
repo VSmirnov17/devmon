@@ -103,7 +103,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn take() -> Result<Self, String> {
-        let home = std::env::home_dir().ok_or("не удалось определить домашнюю папку")?;
+        let home = std::env::home_dir().ok_or("could not find the home folder")?;
         let procs = collect()?;
         let ports = run("lsof", &["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]);
         let services = run("launchctl", &["list"]);
@@ -160,12 +160,12 @@ impl Snapshot {
                     .cwd
                     .as_deref()
                     .map_or("?".into(), |c| short(c, &self.home));
-                return Some(format!("{} в {cwd}", p.program()));
+                return Some(format!("{} in {cwd}", p.program()));
             }
         }
         self.procs[&pid]
             .is_runtime()
-            .then(|| "Без проекта".to_string())
+            .then(|| crate::i18n::t().no_project.to_string())
     }
 
     /// Без списка служб не отличить потерянный процесс от службы, тогда всегда false.
@@ -242,7 +242,7 @@ impl Snapshot {
 
 pub fn collect() -> Result<HashMap<u32, Proc>, String> {
     let mut sys =
-        System::new().map_err(|e| format!("не удалось получить список процессов: {e}"))?;
+        System::new().map_err(|e| format!("could not list processes: {e}"))?;
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
@@ -316,7 +316,7 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     match Command::new(program).args(args).output() {
         Ok(out) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
         Err(e) => {
-            eprintln!("devmon: {program} не запустился: {e}");
+            eprintln!("devmon: {program} failed to start: {e}");
             None
         }
     }
@@ -385,18 +385,20 @@ pub fn short(path: &Path, home: &Path) -> String {
 
 pub fn size(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
+    let t = crate::i18n::t();
     if mb >= 1024.0 {
-        format!("{:.1} ГБ", mb / 1024.0)
+        format!("{:.1} {}", mb / 1024.0, t.gb)
     } else {
-        format!("{mb:.0} МБ")
+        format!("{mb:.0} {}", t.mb)
     }
 }
 
 pub fn age(secs: u64) -> String {
+    let t = crate::i18n::t();
     match secs {
-        0..3600 => format!("{} мин", secs / 60),
-        3600..86400 => format!("{} ч", secs / 3600),
-        _ => format!("{} дн", secs / 86400),
+        0..3600 => format!("{} {}", secs / 60, t.min),
+        3600..86400 => format!("{} {}", secs / 3600, t.hour),
+        _ => format!("{} {}", secs / 86400, t.day),
     }
 }
 
@@ -511,7 +513,7 @@ pub mod tests {
         );
         assert_eq!(snap.groups[&10], "~/work/app");
         assert_eq!(snap.groups[&11], "~/work/app");
-        assert_eq!(snap.groups[&21], "claude в ~/work");
+        assert_eq!(snap.groups[&21], "claude in ~/work");
         assert!(!snap.groups.contains_key(&30));
         assert!(snap.is_orphan(10) && !snap.is_orphan(12));
         // Потомок потерянного сервера тоже забыт, служба launchd нет.

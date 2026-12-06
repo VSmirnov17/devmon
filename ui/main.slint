@@ -1,6 +1,6 @@
 import { Palette, ScrollView, Switch } from "std-widgets.slint";
-import { Btn, Kind, LegendItem, Piece, Ring, StatCard, Strip, Theme } from "theme.slint";
-export { Kind, Piece }
+import { Btn, Kind, L, LegendItem, Piece, Ring, StatCard, Strip, Texts, Theme } from "theme.slint";
+export { Kind, L, Piece, Texts }
 
 export struct Proc {
     text: string,
@@ -150,8 +150,8 @@ component GroupRow inherits VerticalLayout {
             if group.stoppable > 0: VerticalLayout {
                 alignment: center;
                 Btn {
-                    text: "Остановить";
-                    label: "Остановить " + group.name + ", процессов: " + group.stoppable;
+                    text: L.t.stop;
+                    label: L.t.stop + " " + group.name + ", " + L.t.procs + " " + group.stoppable;
                     enabled: root.enabled;
                     clicked => { root.stop(); }
                 }
@@ -212,9 +212,9 @@ export component MainWindow inherits Window {
             spacing: 14px;
             VerticalLayout {
                 spacing: 2px;
-                Text { text: "Процессы и ИИ-сессии"; font-size: 22px; font-weight: 700; color: Theme.text; overflow: elide; }
+                Text { text: L.t.title; font-size: 22px; font-weight: 700; color: Theme.text; overflow: elide; }
                 Text {
-                    text: root.loaded ? "Занято " + root.summary.total + " · групп: " + root.groups.length : "Считаю память…";
+                    text: root.loaded ? L.t.used + " " + root.summary.total + " · " + L.t.groups + " " + root.groups.length : L.t.counting;
                     font-size: 13px;
                     color: Theme.muted;
                 }
@@ -251,7 +251,7 @@ export component MainWindow inherits Window {
         }
         if root.loaded && root.groups.length == 0: Text {
             vertical-stretch: 1;
-            text: "Сейчас ничего не запущено.\nЗапустите dev-сервер или ИИ-сессию, и они появятся здесь.";
+            text: L.t.empty;
             font-size: 13px;
             color: Theme.muted;
             horizontal-alignment: center;
@@ -318,7 +318,7 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        cancel := Btn { text: "Отмена"; clicked => { root.confirming = false; } }
+                        cancel := Btn { text: L.t.cancel; clicked => { root.confirming = false; } }
                         Btn { text: root.confirm-action; danger: true; clicked => { root.stop(); } }
                     }
                 }
@@ -329,7 +329,7 @@ export component MainWindow inherits Window {
 
 // Окошко под иконкой в строке меню.
 export component Popover inherits Window {
-    title: "devmon кратко";
+    title: "devmon";
     width: 320px;
     height: content.preferred-height;
     background: Theme.backdrop;
@@ -348,6 +348,11 @@ export component Popover inherits Window {
     callback open(id: string);
     callback dismiss();
     callback quit();
+
+    in property <[string]> lang-codes;
+    in property <[string]> lang-names;
+    in property <int> language;
+    callback pick-language(index: int);
 
     keys := FocusScope {
         key-pressed(event) => {
@@ -373,7 +378,94 @@ export component Popover inherits Window {
                         spacing: 5px;
                         alignment: start;
                         VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.ok; } }
-                        Text { text: "Мониторинг активен"; font-size: 11px; color: Theme.muted; }
+                        Text { text: L.t.monitoring; font-size: 11px; color: Theme.muted; }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                // Выбор языка: неприметная метка, по нажатию список.
+                VerticalLayout {
+                    alignment: start;
+                    lang := Rectangle {
+                        width: code.preferred-width + 22px;
+                        height: 22px;
+                        border-radius: 6px;
+                        background: lang-touch.has-hover || lang-fs.has-focus ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: root.lang-names[root.language];
+                        accessible-action-default => { menu.show(); }
+                        lang-fs := FocusScope {
+                            key-pressed(event) => {
+                                if (event.text == " " || event.text == Key.Return) { menu.show(); return accept; }
+                                reject
+                            }
+                        }
+                        lang-touch := TouchArea { clicked => { menu.show(); } }
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 5px;
+                            spacing: 3px;
+                            code := Text {
+                                text: root.lang-codes[root.language];
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.muted;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Path {
+                                    width: 7px;
+                                    height: 7px;
+                                    viewbox-width: 10;
+                                    viewbox-height: 10;
+                                    commands: "M 1 3 L 5 7 L 9 3";
+                                    stroke: Theme.muted;
+                                    stroke-width: 1.3px;
+                                }
+                            }
+                        }
+                        menu := PopupWindow {
+                            x: parent.width - 140px;
+                            y: parent.height + 4px;
+                            width: 140px;
+                            Rectangle {
+                                background: Theme.raised;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                drop-shadow-blur: 12px;
+                                drop-shadow-color: #00000030;
+                                VerticalLayout {
+                                    padding: 4px;
+                                    for name[i] in root.lang-names: Rectangle {
+                                        height: 26px;
+                                        border-radius: 6px;
+                                        background: item.has-hover ? Theme.hover : transparent;
+                                        accessible-role: button;
+                                        accessible-label: name;
+                                        accessible-action-default => { root.pick-language(i); }
+                                        item := TouchArea { clicked => { root.pick-language(i); } }
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: name;
+                                                font-size: 12px;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                            if i == root.language: Text {
+                                                text: "✓";
+                                                font-size: 12px;
+                                                color: Theme.accent;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -445,7 +537,7 @@ export component Popover inherits Window {
             padding-left: 16px;
             padding-right: 16px;
             Switch {
-                text: "Запускать при входе в систему";
+                text: L.t.autostart;
                 checked <=> root.autostart;
                 toggled => { root.toggle-autostart(self.checked); }
             }
@@ -460,8 +552,8 @@ export component Popover inherits Window {
             padding-left: 16px;
             padding-right: 16px;
             spacing: 8px;
-            Btn { horizontal-stretch: 1; primary: true; text: "Открыть DevMon"; clicked => { root.open(""); } }
-            Btn { text: "Выйти"; clicked => { root.quit(); } }
+            Btn { horizontal-stretch: 1; primary: true; text: L.t.open; clicked => { root.open(""); } }
+            Btn { text: L.t.quit; clicked => { root.quit(); } }
         }
     }
 }
@@ -478,5 +570,5 @@ export component Tray inherits SystemTrayIcon {
         ? (dark ? @image-url("tray-dark-forgotten.png") : @image-url("tray-light-forgotten.png"))
         : (dark ? @image-url("tray-dark.png") : @image-url("tray-light.png"));
     title: root.mem;
-    tooltip: has-forgotten ? "devmon: есть забытые процессы" : "devmon: память проектов и ИИ-сессий";
+    tooltip: has-forgotten ? L.t.tip-forgotten : L.t.tip;
 }
